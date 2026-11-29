@@ -378,6 +378,9 @@
     <system:String x:Key="Locale_Ledger_Account_Label">Account</system:String>
     <system:String x:Key="Locale_Ledger_AllAccounts_Placeholder">All Accounts</system:String>
     <system:String x:Key="Locale_Ledger_Refresh_Button">Refresh</system:String>
+    <system:String x:Key="Locale_Ledger_Filters_Toggle_Label">Filters</system:String>
+    <system:String x:Key="Locale_Ledger_ExpandActionBar_Tooltip">Expand filters &amp; actions</system:String>
+    <system:String x:Key="Locale_Ledger_CollapseActionBar_Tooltip">Minimize action bar</system:String>
 
     <!-- Ledger Sorting, Filters & Multi-Select -->
     <system:String x:Key="Locale_Ledger_SortBy_Label">Sort By</system:String>
@@ -470,6 +473,7 @@
     <system:String x:Key="Locale_Ledger_PageSize_Label">Rows per page:</system:String>
     <system:String x:Key="Locale_Ledger_Previous_Button">Previous</system:String>
     <system:String x:Key="Locale_Ledger_Next_Button">Next</system:String>
+    <system:String x:Key="Locale_Ledger_ScrollToTop_Tooltip">Scroll to top</system:String>
 
     <!-- Staging Review Modal (The Checkout Cart) -->
     <system:String x:Key="Locale_Ledger_StagingModal_Title">Review Staged Updates</system:String>

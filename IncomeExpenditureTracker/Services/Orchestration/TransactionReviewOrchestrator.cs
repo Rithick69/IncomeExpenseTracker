@@ -86,6 +86,107 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
     }
 
     // =========================================================================
+    // PHASE 9: UNIFIED ATOMIC STAGING COMMIT
+    // =========================================================================
+
+    /// <summary>
+    /// Commits an entire Staging Checkout Cart (Edits + Retroactive Sweeps, Splits, Revert Splits,
+    /// and Transfer Links) inside a single all-or-nothing SQLite transaction.
+    /// Evicts cache and dispatches background tag-rule learning only after durable commit.
+    /// </summary>
+    public async Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(request);
+
+        int totalOperations = request.Edits.Count +
+                              request.Splits.Count +
+                              request.RevertSplitParentIds.Count +
+                              request.Transfers.Count;
+
+        if (totalOperations == 0) return;
+
+        try
+        {
+            await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, cancelToken) =>
+            {
+                // 1. Standard Edits + Retroactive Payee/Tag Sweeps
+                if (request.Edits.Count > 0)
+                {
+                    await _transactionService.UpdateTransactionsBulkAsync(request.Edits, conn, tx, cancelToken);
+
+                    foreach (var correction in request.Edits)
+                    {
+                        if (string.IsNullOrWhiteSpace(correction.Source)) continue;
+
+                        if (correction.PayeeId.HasValue)
+                        {
+                            await _payeeService.ExecuteRetroactiveSweepAsync(correction.Source, correction.PayeeId.Value, conn, tx, cancelToken);
+                        }
+
+                        if (correction.TargetTagId.HasValue)
+                        {
+                            await _transactionService.ExecuteRetroactiveSweepAsync(correction.Source, correction.TargetTagId.Value, conn, tx, cancelToken);
+                        }
+                    }
+                }
+
+                // 2. Staged Splits (with strict math & idempotency guards)
+                foreach (var (parentId, children) in request.Splits)
+                {
+                    await _transactionService.SplitTransactionAsync(parentId, children, conn, tx, cancelToken);
+                }
+
+                // 3. Staged Revert Splits (naturally idempotent)
+                foreach (var parentId in request.RevertSplitParentIds)
+                {
+                    await _transactionService.RevertSplitAsync(parentId, conn, tx, cancelToken);
+                }
+
+                // 4. Staged Transfer Links (with idempotent no-op & conflict guards)
+                foreach (var (debitId, creditId, transferTagId) in request.Transfers)
+                {
+                    await _transactionService.LinkTransferAsync(debitId, creditId, transferTagId, conn, tx, cancelToken);
+                }
+            }, ct);
+
+            // Evict RAM filter cache strictly after SQLite commits
+            _transactionService.InvalidateCache();
+
+            _logger.LogInformation("Successfully committed staged batch with {TotalOps} operations.", totalOperations);
+            _broker.Send(new BatchUpdateCompletedMessage(totalOperations));
+
+            // Dispatch background tag-rule learning for edits after commit succeeds
+            if (request.Edits.Count > 0)
+            {
+                DispatchBackgroundLearning(request.Edits);
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Domain/math/idempotency guard failed — SQLite rolled back the entire batch.
+            // Re-throw so the Staging Modal stays open and preserves the cart for user review.
+            _logger.LogWarning(ex, "Validation failed during atomic staged batch commit.");
+            _broker.Send(new ToastNotificationMessage(ex.Message, NotificationType.Warning));
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to commit staged batch ({TotalOps} operations).", totalOperations);
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Transaction,
+                CrudOperation.Update,
+                "Locale_Error_Update_BulkTransaction"
+            ));
+            throw;
+        }
+    }
+
+    // =========================================================================
     // PHASE 9: SPLITS & TRANSFERS FACADE
     // =========================================================================
 
@@ -131,6 +232,10 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
             _logger.LogInformation("Successfully reverted split for parent {ParentId}.", parentTransactionId);
             _broker.Send(new ToastNotificationMessage("Split reverted successfully.", NotificationType.Success));
             _broker.Send(new BatchUpdateCompletedMessage(1));
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -179,6 +284,10 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
         {
             return await _transactionService.GetTotalGlobalBalanceAsync(ct);
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to retrieve total global balance.");
@@ -196,6 +305,10 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
         try
         {
             return await _transactionService.GetAccountsBalanceSumAsync(accountIds, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -215,10 +328,10 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
         try
         {
             // 1. Execute the Batch Update & Retroactive Sweep Atomically
-            await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, ct) =>
+            await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, cancelToken) =>
             {
                 // A. Update the specific rows the user manually edited
-                await _transactionService.UpdateTransactionsBulkAsync(corrections, conn, tx, ct);
+                await _transactionService.UpdateTransactionsBulkAsync(corrections, conn, tx, cancelToken);
 
                 // B. Delegate the Retroactive Sweeps
                 foreach (var correction in corrections)
@@ -227,42 +340,24 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
 
                     if (correction.PayeeId.HasValue)
                     {
-                        await _payeeService.ExecuteRetroactiveSweepAsync(correction.Source, correction.PayeeId.Value, conn, tx, ct);
+                        await _payeeService.ExecuteRetroactiveSweepAsync(correction.Source, correction.PayeeId.Value, conn, tx, cancelToken);
                     }
 
                     if (correction.TargetTagId.HasValue)
                     {
-                        await _transactionService.ExecuteRetroactiveSweepAsync(correction.Source, correction.TargetTagId.Value, conn, tx, ct);
+                        await _transactionService.ExecuteRetroactiveSweepAsync(correction.Source, correction.TargetTagId.Value, conn, tx, cancelToken);
                     }
                 }
             }, ct);
+
+            // Evict RAM cache strictly after durable commit
+            _transactionService.InvalidateCache();
 
             _logger.LogInformation("Successfully applied {Count} bulk transaction corrections.", corrections.Count);
             _broker.Send(new BatchUpdateCompletedMessage(corrections.Count));
 
             // 2. Dispatch Background Learning (The Ripple Effect)
-            // We use Task.Run so the method returns immediately, freeing the UI thread.
-            // We pass the data into the closure to avoid evaluating an disposed enumerator.
-            var learningPayload = corrections.ToList();
-
-            _ = Task.Run(async () =>
-            {
-                foreach (var correction in learningPayload)
-                {
-                    // Only learn if the user actually assigned a tag
-                    if (correction.TargetTagId.HasValue)
-                    {
-                        try
-                        {
-                            await _tagService.LearnRuleFromOverrideAsync(correction.RawDescription, correction.TargetTagId.Value, ct);
-                        }
-                        catch (Exception ex)
-                        {
-                            _logger.LogWarning(ex, "Background learning failed for Tx {TransactionId}.", correction.TransactionId);
-                        }
-                    }
-                }
-            }, CancellationToken.None); // Use CancellationToken.None so learning completes even if the UI cancels the request
+            DispatchBackgroundLearning(corrections);
         }
         catch (OperationCanceledException)
         {
@@ -286,14 +381,18 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
         {
             // 100% All-or-Nothing Revert
             // If the transaction wipe succeeds but the batch record wipe fails, it all rolls back.
-            await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, ct) =>
+            await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, cancelToken) =>
             {
                 // First, delete all child transactions tied to this batch
-                await _transactionService.DeleteByBatchIdAsync(batchId, conn, tx, ct);
+                await _transactionService.DeleteByBatchIdAsync(batchId, conn, tx, cancelToken);
 
                 // Second, delete the master batch record
-                await _importBatchService.DeleteBatchAsync(batchId, conn, tx, ct);
+                await _importBatchService.DeleteBatchAsync(batchId, conn, tx, cancelToken);
             }, ct);
+
+            // Evict RAM cache strictly after durable commit
+            _transactionService.InvalidateCache();
+
             _logger.LogInformation("Successfully reverted and deleted Import Batch ID {BatchId}.", batchId);
             _broker.Send(new EntityDeletedMessage(DomainEntity.ImportBatch, $"Batch #{batchId}"));
         }
@@ -311,5 +410,40 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
             ));
             throw;
         }
+    }
+
+    // =========================================================================
+    // PRIVATE HELPERS
+    // =========================================================================
+
+    /// <summary>
+    /// Dispatches background tag-rule learning so the UI thread returns immediately.
+    /// Uses CancellationToken.None so learning completes even if the user navigates away.
+    /// </summary>
+    private void DispatchBackgroundLearning(IEnumerable<TransactionCorrectionDTO> corrections)
+    {
+        var learningPayload = corrections.ToList();
+
+        _ = Task.Run(async () =>
+        {
+            foreach (var correction in learningPayload)
+            {
+                // Only learn if the user actually assigned a tag and raw description is present
+                if (correction.TargetTagId.HasValue && !string.IsNullOrWhiteSpace(correction.RawDescription))
+                {
+                    try
+                    {
+                        await _tagService.LearnRuleFromOverrideAsync(
+                            correction.RawDescription,
+                            correction.TargetTagId.Value,
+                            CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Background learning failed for Tx {TransactionId}.", correction.TransactionId);
+                    }
+                }
+            }
+        }, CancellationToken.None);
     }
 }

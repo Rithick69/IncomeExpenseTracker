@@ -93,32 +93,18 @@ public class TransactionService : ITransactionService, IDisposable
                     @ReviewStatus, @RawAmountText, @Memo, @ParentTransactionId, @LinkedTransactionId
                 );";
 
-            if (conn != null && tx != null)
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 var cmd = new CommandDefinition(
                     sql,
                     transactions,
-                    transaction: tx,
-                    cancellationToken: ct
+                    transaction: transaction,
+                    cancellationToken: cancelToken
                 );
-                await conn.ExecuteAsync(cmd);
-                _logger.LogDebug("Bulk inserted {Count} transactions within parent transaction boundary.", transactions.Count);
-            }
-            else
-            {
-                await _database.ExecuteInTransactionWithRetryAsync(async (connection, transaction, cancelToken) =>
-                {
-                    var cmd = new CommandDefinition(
-                        sql,
-                        transactions,
-                        transaction: transaction,
-                        cancellationToken: cancelToken
-                    );
-                    await connection.ExecuteAsync(cmd);
-                }, ct);
-                _logger.LogInformation("Successfully completed standalone bulk insert of {Count} transactions.", transactions.Count);
-            }
-            InvalidateCache();
+                await connection.ExecuteAsync(cmd);
+            }, conn, tx, ct);
+
+            _logger.LogInformation("Bulk inserted {Count} transactions.", transactions.Count);
         }
         catch (OperationCanceledException)
         {
@@ -159,7 +145,7 @@ public class TransactionService : ITransactionService, IDisposable
                 try
                 {
                     return await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
-                        await BuildAndExecuteFilterQueryAsync(connection, transaction, args, cancelToken), null, null, ct);
+                        await BuildAndExecuteFilterQueryAsync(connection, transaction, args, cancelToken), null, null, CancellationToken.None);
                 }
                 catch
                 {
@@ -168,7 +154,7 @@ public class TransactionService : ITransactionService, IDisposable
                 }
             }, LazyThreadSafetyMode.ExecutionAndPublication));
 
-            return await cachedLazy.Value;
+            return await cachedLazy.Value.WaitAsync(ct);
         }
         catch (OperationCanceledException)
         {
@@ -193,7 +179,7 @@ public class TransactionService : ITransactionService, IDisposable
     {
         ct.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(args);
-        var cacheKey = GetCacheKey(args) + "_COUNT";
+        var cacheKey = GetCountCacheKey(args);
 
         try
         {
@@ -208,7 +194,7 @@ public class TransactionService : ITransactionService, IDisposable
                 try
                 {
                     return await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
-                        await BuildAndExecuteFilterCountQueryAsync(connection, transaction, args, cancelToken), null, null, ct);
+                        await BuildAndExecuteFilterCountQueryAsync(connection, transaction, args, cancelToken), null, null, CancellationToken.None);
                 }
                 catch
                 {
@@ -217,7 +203,7 @@ public class TransactionService : ITransactionService, IDisposable
                 }
             }, LazyThreadSafetyMode.ExecutionAndPublication));
 
-            return await cachedLazy.Value;
+            return await cachedLazy.Value.WaitAsync(ct);
         }
         catch (OperationCanceledException)
         {
@@ -242,7 +228,7 @@ public class TransactionService : ITransactionService, IDisposable
         ct.ThrowIfCancellationRequested();
         try
         {
-            await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 const string sql = "DELETE FROM Transactions WHERE ImportBatchId = @BatchId;";
                 var cmd = new CommandDefinition(
@@ -252,10 +238,8 @@ public class TransactionService : ITransactionService, IDisposable
                     cancellationToken: cancelToken
                 );
                 await connection.ExecuteAsync(cmd);
-                return true;
             }, conn, tx, ct);
 
-            InvalidateCache();
             _logger.LogInformation("Deleted all transaction records for Batch ID {BatchId}.", batchId);
         }
         catch (OperationCanceledException)
@@ -280,6 +264,9 @@ public class TransactionService : ITransactionService, IDisposable
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        var correctionList = corrections?.ToList();
+        if (correctionList == null || correctionList.Count == 0)
+            return;
         try
         {
             const string sql = @"
@@ -293,19 +280,16 @@ public class TransactionService : ITransactionService, IDisposable
                     Memo = @Memo
                 WHERE Id = @TransactionId;";
 
-            await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 var cmd = new CommandDefinition(
                     sql,
-                    corrections,
+                    correctionList,
                     transaction: transaction,
                     cancellationToken: cancelToken
                 );
                 await connection.ExecuteAsync(cmd);
-                return true;
             }, conn, tx, ct);
-
-            InvalidateCache();
         }
         catch (OperationCanceledException)
         {
@@ -313,7 +297,7 @@ public class TransactionService : ITransactionService, IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to execute bulk transaction update for {Count} records.", corrections.Count());
+            _logger.LogError(ex, "Failed to execute bulk transaction update for {Count} records.", correctionList.Count());
             throw;
         }
     }
@@ -327,55 +311,79 @@ public class TransactionService : ITransactionService, IDisposable
     /// Enforces a strict math guardrail to ensure the split amounts exactly match the parent.
     /// </summary>
     public async Task SplitTransactionAsync(
-        int originalId,
-        List<Transaction> children,
-        IDbConnection? conn = null,
-        IDbTransaction? tx = null,
-        CancellationToken ct = default)
+    int originalId,
+    List<Transaction> children,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        if (children == null || children.Count == 0) return;
+        if (children == null || children.Count < 2)
+            throw new InvalidOperationException("At least two split lines are required.");
 
         try
         {
-
-            await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
-                // 1. Fetch the parent to validate math
                 var parent = await connection.QuerySingleOrDefaultAsync<Transaction>(
-                    "SELECT Debit, Credit, AccountId, ImportBatchId, Date, Source, TransactionHash, CreatedDate FROM Transactions WHERE Id = @Id;",
-                    new { Id = originalId }, transaction);
+                    new CommandDefinition(
+                        @"SELECT Id, Debit, Credit, AccountId, ImportBatchId, Date, Source,
+                             TransactionHash, ReviewStatus, ParentTransactionId, LinkedTransactionId
+                      FROM Transactions WHERE Id = @Id;",
+                        new { Id = originalId },
+                        transaction: transaction,
+                        cancellationToken: cancelToken));
 
-                if (parent == null) throw new InvalidOperationException($"Parent transaction {originalId} not found.");
+                if (parent == null)
+                    throw new InvalidOperationException($"Parent transaction {originalId} not found.");
 
-                // 2. Math Guardrail
-                var totalChildDebit = children.Sum(c => c.Debit);
-                var totalChildCredit = children.Sum(c => c.Credit);
+                // State & Idempotency Guards
+                if (parent.ParentTransactionId.HasValue)
+                    throw new InvalidOperationException("Cannot split a child split transaction.");
 
-                if (parent.Debit != totalChildDebit || parent.Credit != totalChildCredit)
+                if (parent.LinkedTransactionId.HasValue)
+                    throw new InvalidOperationException("Cannot split a linked transfer transaction.");
+
+                if (parent.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent))
                 {
-                    throw new InvalidOperationException("Split math mismatch. The sum of the children must exactly equal the parent's Debit/Credit.");
+                    var existingChildren = await connection.ExecuteScalarAsync<int>(
+                        new CommandDefinition(
+                            "SELECT COUNT(1) FROM Transactions WHERE ParentTransactionId = @Id;",
+                            new { Id = originalId },
+                            transaction: transaction,
+                            cancellationToken: cancelToken));
+
+                    if (existingChildren > 0)
+                        throw new InvalidOperationException($"Transaction {originalId} is already split. Revert the existing split first.");
                 }
 
-                // 3. Flag the parent as a split (Assuming 16 is ReviewFlags.IsSplitParent)
-                await connection.ExecuteAsync(
-                    "UPDATE Transactions SET ReviewStatus = (ReviewStatus | 16) WHERE Id = @Id;",
-                    new { Id = originalId }, transaction);
+                // Strict Math Guardrail
+                if (children.Any(c => c.Debit < 0 || c.Credit < 0 || (c.Debit == 0 && c.Credit == 0)))
+                    throw new InvalidOperationException("Each split line must have a positive amount.");
 
-                // 4. Prepare children to inherit critical parent data
+                if (parent.Debit != children.Sum(c => c.Debit) || parent.Credit != children.Sum(c => c.Credit))
+                    throw new InvalidOperationException("Split math mismatch. The sum of the children must exactly equal the parent's Debit/Credit.");
+
+                await connection.ExecuteAsync(
+                    new CommandDefinition(
+                        "UPDATE Transactions SET ReviewStatus = (ReviewStatus | 16) WHERE Id = @Id;",
+                        new { Id = originalId },
+                        transaction: transaction,
+                        cancellationToken: cancelToken));
+
                 var now = DateTime.UtcNow;
-                foreach (var child in children)
+                for (int i = 0; i < children.Count; i++)
                 {
+                    var child = children[i];
                     child.ParentTransactionId = originalId;
                     child.AccountId = parent.AccountId;
                     child.ImportBatchId = parent.ImportBatchId;
                     child.Date = parent.Date;
                     child.Source = parent.Source;
-                    child.TransactionHash = $"{parent.TransactionHash}_split_{Guid.NewGuid().ToString("N").Substring(0, 8)}";
+                    child.TransactionHash = $"{parent.TransactionHash}_split_{i + 1}";
                     child.CreatedDate = now;
                 }
 
-                // 5. Insert children
                 const string insertSql = @"
                 INSERT INTO Transactions (
                     Date, AccountId, Description, Source, Credit, Debit, ImportBatchId,
@@ -385,55 +393,44 @@ public class TransactionService : ITransactionService, IDisposable
                     @TagId, @PayeeId, @TransactionHash, @CreatedDate, @ReviewStatus, @RawAmountText, @Memo, @ParentTransactionId
                 );";
 
-                await connection.ExecuteAsync(insertSql, children, transaction);
-                return true;
+                await connection.ExecuteAsync(new CommandDefinition(insertSql, children, transaction: transaction, cancellationToken: cancelToken));
             }, conn, tx, ct);
-
-            InvalidateCache();
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to split transaction ID {OriginalId} into {ChildCount} children.", originalId, children.Count);
             throw;
         }
     }
-
     public async Task RevertSplitAsync(
-            int parentTransactionId,
-            IDbConnection? conn = null,
-            IDbTransaction? tx = null,
-            CancellationToken ct = default)
+    int parentTransactionId,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
         try
         {
-
-            await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 // 1. Delete all child splits
-                await connection.ExecuteAsync(
+                await connection.ExecuteAsync(new CommandDefinition(
                     "DELETE FROM Transactions WHERE ParentTransactionId = @ParentId;",
-                    new { ParentId = parentTransactionId }, transaction);
+                    new { ParentId = parentTransactionId },
+                    transaction: transaction,
+                    cancellationToken: cancelToken));
 
                 // 2. Remove the IsSplitParent flag (16) using bitwise AND NOT (~16)
-                await connection.ExecuteAsync(
+                await connection.ExecuteAsync(new CommandDefinition(
                     "UPDATE Transactions SET ReviewStatus = (ReviewStatus & ~16) WHERE Id = @ParentId;",
-                    new { ParentId = parentTransactionId }, transaction);
-
-                return true;
+                    new { ParentId = parentTransactionId },
+                    transaction: transaction,
+                    cancellationToken: cancelToken));
             }, conn, tx, ct);
-
-            InvalidateCache();
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to revert split for parent transaction ID {ParentId}.", parentTransactionId);
@@ -446,53 +443,67 @@ public class TransactionService : ITransactionService, IDisposable
     /// applying a fallback Transfer tag and mapping their LinkedTransactionId.
     /// </summary>
     public async Task LinkTransferAsync(
-        int debitTransactionId,
-        int creditTransactionId,
-        int systemTransferTagId,
-        IDbConnection? conn = null,
-        IDbTransaction? tx = null,
-        CancellationToken ct = default)
+    int debitTransactionId,
+    int creditTransactionId,
+    int systemTransferTagId,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        if (debitTransactionId == creditTransactionId)
+            throw new InvalidOperationException("Cannot link a transaction to itself.");
 
         try
         {
-
-            await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
+                const string selectSql = "SELECT Id, Debit, Credit, LinkedTransactionId, ReviewStatus FROM Transactions WHERE Id = @Id;";
+
                 var debitTx = await connection.QuerySingleOrDefaultAsync<Transaction>(
-                    "SELECT Debit FROM Transactions WHERE Id = @Id;", new { Id = debitTransactionId }, transaction);
+                    new CommandDefinition(selectSql, new { Id = debitTransactionId }, transaction: transaction, cancellationToken: cancelToken));
                 var creditTx = await connection.QuerySingleOrDefaultAsync<Transaction>(
-                    "SELECT Credit FROM Transactions WHERE Id = @Id;", new { Id = creditTransactionId }, transaction);
+                    new CommandDefinition(selectSql, new { Id = creditTransactionId }, transaction: transaction, cancellationToken: cancelToken));
 
-                if (debitTx == null || creditTx == null) throw new InvalidOperationException("One or both transactions not found.");
+                if (debitTx == null || creditTx == null)
+                    throw new InvalidOperationException("One or both transactions not found.");
 
-                // Math validation: Debit must exactly match Credit
-                if (debitTx.Debit != creditTx.Credit)
-                {
-                    throw new InvalidOperationException($"Transfer mismatch: Debit ({debitTx.Debit}) does not match Credit ({creditTx.Credit}).");
-                }
+                // Idempotent no-op if already linked to each other
+                if (debitTx.LinkedTransactionId == creditTransactionId && creditTx.LinkedTransactionId == debitTransactionId)
+                    return;
 
+                // Conflict & state guards
+                if (debitTx.LinkedTransactionId.HasValue || creditTx.LinkedTransactionId.HasValue)
+                    throw new InvalidOperationException("One or both transactions are already linked to another transfer.");
+
+                if (debitTx.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent) || creditTx.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent))
+                    throw new InvalidOperationException("Cannot link a split parent transaction as a transfer.");
+
+                if (debitTx.Debit <= 0 || creditTx.Credit <= 0 || debitTx.Debit != creditTx.Credit)
+                    throw new InvalidOperationException($"Transfer mismatch: Debit ({debitTx.Debit:N2}) must be positive and equal Credit ({creditTx.Credit:N2}).");
+
+                // Apply Transfer tag, cross-link IDs, and clear MissingTag flag (8)
                 const string updateSql = @"
                 UPDATE Transactions
-                SET LinkedTransactionId = @LinkedId, TagId = @TagId
+                SET LinkedTransactionId = @LinkedId,
+                    TagId = @TagId,
+                    ReviewStatus = (ReviewStatus & ~8)
                 WHERE Id = @TargetId;";
 
-                // Update Debit row to point to Credit row
-                await connection.ExecuteAsync(updateSql, new { LinkedId = creditTransactionId, TagId = systemTransferTagId, TargetId = debitTransactionId }, transaction);
+                await connection.ExecuteAsync(new CommandDefinition(
+                    updateSql,
+                    new { LinkedId = creditTransactionId, TagId = systemTransferTagId, TargetId = debitTransactionId },
+                    transaction: transaction,
+                    cancellationToken: cancelToken));
 
-                // Update Credit row to point to Debit row
-                await connection.ExecuteAsync(updateSql, new { LinkedId = debitTransactionId, TagId = systemTransferTagId, TargetId = creditTransactionId }, transaction);
-
-                return true;
+                await connection.ExecuteAsync(new CommandDefinition(
+                    updateSql,
+                    new { LinkedId = debitTransactionId, TagId = systemTransferTagId, TargetId = creditTransactionId },
+                    transaction: transaction,
+                    cancellationToken: cancelToken));
             }, conn, tx, ct);
-
-            InvalidateCache();
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to link transfer between Debit ID {DebitId} and Credit ID {CreditId}.", debitTransactionId, creditTransactionId);
@@ -500,49 +511,65 @@ public class TransactionService : ITransactionService, IDisposable
         }
     }
 
-    public async Task ReassignTransactionsToFallbackTagAsync(
-        int oldTagId,
-        int fallbackTagId,
-        IDbConnection? conn = null,
-        IDbTransaction? tx = null,
-        CancellationToken ct = default)
+    public async Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(request);
+
+        if (request.Edits.Count == 0 &&
+            request.Splits.Count == 0 &&
+            request.RevertSplitParentIds.Count == 0 &&
+            request.Transfers.Count == 0)
+        {
+            return;
+        }
+
+        await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, cancelToken) =>
+        {
+            if (request.Edits.Count > 0)
+                await UpdateTransactionsBulkAsync(request.Edits, conn, tx, cancelToken);
+
+            foreach (var (parentId, children) in request.Splits)
+                await SplitTransactionAsync(parentId, children, conn, tx, cancelToken);
+
+            foreach (var parentId in request.RevertSplitParentIds)
+                await RevertSplitAsync(parentId, conn, tx, cancelToken);
+
+            foreach (var (debitId, creditId, transferTagId) in request.Transfers)
+                await LinkTransferAsync(debitId, creditId, transferTagId, conn, tx, cancelToken);
+        }, ct);
+
+        InvalidateCache();
+    }
+
+    public async Task ReassignTransactionsToFallbackTagAsync(
+    int oldTagId,
+    int fallbackTagId,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
         try
         {
             const string sql = @"
-                UPDATE Transactions
-                SET TagId = @FallbackTagId
-                WHERE TagId = @OldTagId;";
+            UPDATE Transactions
+            SET TagId = @FallbackTagId
+            WHERE TagId = @OldTagId;";
 
-            if (conn != null)
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 var cmd = new CommandDefinition(
                     sql,
                     new { OldTagId = oldTagId, FallbackTagId = fallbackTagId },
-                    transaction: tx,
-                    cancellationToken: ct
+                    transaction: transaction,
+                    cancellationToken: cancelToken
                 );
-                await conn.ExecuteAsync(cmd);
-            }
-            else
-            {
-                await _database.ExecuteWithRetryAsync(async (c, cancelToken) =>
-                {
-                    var cmd = new CommandDefinition(
-                        sql,
-                        new { OldTagId = oldTagId, FallbackTagId = fallbackTagId },
-                        cancellationToken: cancelToken
-                    );
-                    await c.ExecuteAsync(cmd);
-                }, ct);
-            }
-
-            InvalidateCache();
+                await connection.ExecuteAsync(cmd);
+            }, conn, tx, ct);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to reassign transactions from Tag ID {OldTagId} to fallback Tag ID {FallbackTagId}.", oldTagId, fallbackTagId);
@@ -550,7 +577,12 @@ public class TransactionService : ITransactionService, IDisposable
         }
     }
 
-    public async Task ExecuteRetroactiveSweepAsync(string source, int tagId, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default)
+    public async Task ExecuteRetroactiveSweepAsync(
+    string source,
+    int tagId,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(source))
@@ -565,42 +597,25 @@ public class TransactionService : ITransactionService, IDisposable
         try
         {
             _logger.LogDebug("Executing retroactive sweep for Source '{Source}' to TagId {TagId}.", source, tagId);
-            if (conn != null && tx != null)
+
+            await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 var cmd = new CommandDefinition(
                     sql,
                     new { Source = source, TagId = tagId },
-                    transaction: tx,
-                    cancellationToken: ct
+                    transaction: transaction,
+                    cancellationToken: cancelToken
                 );
-                await conn.ExecuteAsync(cmd);
-            }
-            else
-            {
-                await _database.ExecuteWithRetryAsync(async (c, cancelToken) =>
-                {
-                    var cmd = new CommandDefinition(
-                        sql,
-                        new { Source = source, TagId = tagId },
-                        cancellationToken: cancelToken
-                    );
-                    await c.ExecuteAsync(cmd);
-                }, ct);
-            }
-
-            InvalidateCache();
+                await connection.ExecuteAsync(cmd);
+            }, conn, tx, ct);
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to execute retroactive sweep for Source '{Source}' to TagId {TagId}.", source, tagId);
             throw;
         }
     }
-
     public async Task<decimal> GetTotalGlobalBalanceAsync(CancellationToken ct = default)
     {
         try
@@ -647,9 +662,33 @@ public class TransactionService : ITransactionService, IDisposable
         }
     }
 
+    public void InvalidateCache()
+    {
+        _transactionsCache.Clear();
+        _transactionCountCache.Clear();
+        _logger.LogInformation("Evicted TransactionService RAM cache due to data mutation.");
+    }
+
     // -------------------------------------------------------------------------
     // PRIVATE HELPER METHODS
     // -------------------------------------------------------------------------
+
+    private async Task ExecuteWriteInTransactionAsync(
+    Func<IDbConnection, IDbTransaction, CancellationToken, Task> action,
+    IDbConnection? existingConn,
+    IDbTransaction? existingTx,
+    CancellationToken ct)
+    {
+        if (existingConn != null && existingTx != null)
+        {
+            // Participating in a parent transaction: caller owns Commit and InvalidateCache()
+            await action(existingConn, existingTx, ct);
+            return;
+        }
+
+        await _database.ExecuteInTransactionWithRetryAsync(action, ct);
+        InvalidateCache();
+    }
 
     private async Task<T> ExecuteDbActionAsync<T>(
         Func<IDbConnection, IDbTransaction?, CancellationToken, Task<T>> action,
@@ -675,11 +714,14 @@ public class TransactionService : ITransactionService, IDisposable
         return $"FILTER:B[{batches}]_A[{accounts}]_T[{tags}]_P[{payees}]_{args.Source}_{args.SearchText}_{args.IsTriageMode}_{(int?)args.SpecificError}_{args.DateFrom:yyyyMMdd}_{args.DateTo:yyyyMMdd}_{args.SortBy}_{args.SortDescending}_{args.Limit}_{args.Offset}";
     }
 
-    private void InvalidateCache()
+    private static string GetCountCacheKey(TransactionFilterArgs args)
     {
-        _transactionsCache.Clear();
-        _transactionCountCache.Clear();
-        _logger.LogInformation("Evicted TransactionService RAM cache due to data mutation.");
+        var batches = args.BatchIds is { Count: > 0 } ? string.Join(",", args.BatchIds.OrderBy(x => x)) : "";
+        var accounts = args.AccountIds is { Count: > 0 } ? string.Join(",", args.AccountIds.OrderBy(x => x)) : "";
+        var tags = args.TagIds is { Count: > 0 } ? string.Join(",", args.TagIds.OrderBy(x => x)) : "";
+        var payees = args.PayeeIds is { Count: > 0 } ? string.Join(",", args.PayeeIds.OrderBy(x => x)) : "";
+
+        return $"COUNT:B[{batches}]_A[{accounts}]_T[{tags}]_P[{payees}]_{args.Source}_{args.SearchText}_{args.IsTriageMode}_{(int?)args.SpecificError}_{args.DateFrom:yyyyMMdd}_{args.DateTo:yyyyMMdd}";
     }
 
     private (List<string>, DynamicParameters) GenerateFilterParameters(TransactionFilterArgs args)
@@ -731,7 +773,8 @@ public class TransactionService : ITransactionService, IDisposable
         }
         else if (args.IsTriageMode.HasValue && args.IsTriageMode.Value)
         {
-            conditions.Add("ReviewStatus > 0");
+            // Ignore IsSplitParent (16) so cleanly split rows do not appear in Triage Mode
+            conditions.Add("(ReviewStatus & ~16) > 0");
         }
 
         // Date Range Filters

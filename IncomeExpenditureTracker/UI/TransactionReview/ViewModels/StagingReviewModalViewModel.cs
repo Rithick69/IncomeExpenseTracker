@@ -184,9 +184,9 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Commits all staged corrections (Edits, Splits, Revert Splits, and Transfer Links) to the database.
-    /// On success, clears the staging area, refreshes the ledger, and closes the modal.
-    /// On failure, removes only successfully committed items and keeps remaining items open for retry.
+    /// Commits all staged operations (Edits, Splits, Revert Splits, and Transfer Links)
+    /// inside a single atomic SQLite transaction via CommitStagedBatchAsync.
+    /// On failure, SQLite rolls back the entire batch and the modal stays open for retry.
     /// </summary>
     [RelayCommand]
     private async Task CommitUpdatesAsync()
@@ -205,75 +205,59 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         try
         {
             var pendingItems = StagedCorrections.ToList();
-            var committedItems = new List<TransactionCorrectionRowViewModel>();
-
-            // 1. Batch-commit all standard Edit operations atomically
             var editRows = pendingItems.Where(x => x.OperationType == StagedOperationType.Edit).ToList();
-            if (editRows.Count > 0)
-            {
-                var dtos = await BuildCorrectionDtosAsync(editRows);
-                await _orchestrator.ApplyCorrectionsAsync(dtos);
-                committedItems.AddRange(editRows);
-            }
 
-            // 2. Execute staged Split operations
-            foreach (var splitRow in pendingItems.Where(x => x.OperationType == StagedOperationType.Split))
+            var request = new StagedBatchRequest
             {
-                if (splitRow.SplitChildren is { Count: >= 2 })
-                {
-                    await _orchestrator.SplitTransactionAsync((int)splitRow.TransactionId, splitRow.SplitChildren);
-                    committedItems.Add(splitRow);
-                }
-            }
+                Edits = editRows.Count > 0 ? await BuildCorrectionDtosAsync(editRows) : new List<TransactionCorrectionDTO>(),
+                Splits = pendingItems
+                    .Where(x => x.OperationType == StagedOperationType.Split && x.SplitChildren is { Count: >= 2 })
+                    .Select(x => ((int)x.TransactionId, x.SplitChildren!))
+                    .ToList(),
+                RevertSplitParentIds = pendingItems
+                    .Where(x => x.OperationType == StagedOperationType.RevertSplit)
+                    .Select(x => (int)x.TransactionId)
+                    .ToList(),
+                Transfers = pendingItems
+                    .Where(x => x.OperationType == StagedOperationType.LinkTransfer &&
+                                x.LinkedCreditTransactionId.HasValue &&
+                                x.SystemTransferTagId.HasValue)
+                    .Select(x => ((int)x.TransactionId, x.LinkedCreditTransactionId!.Value, x.SystemTransferTagId!.Value))
+                    .ToList()
+            };
 
-            // 3. Execute staged Revert Split operations
-            foreach (var revertRow in pendingItems.Where(x => x.OperationType == StagedOperationType.RevertSplit))
-            {
-                await _orchestrator.RevertSplitAsync((int)revertRow.TransactionId);
-                committedItems.Add(revertRow);
-            }
+            // Single all-or-nothing SQLite transaction
+            await _orchestrator.CommitStagedBatchAsync(request);
 
-            // 4. Execute staged Transfer Link operations
-            foreach (var transferRow in pendingItems.Where(x => x.OperationType == StagedOperationType.LinkTransfer))
-            {
-                if (transferRow.LinkedCreditTransactionId.HasValue && transferRow.SystemTransferTagId.HasValue)
-                {
-                    await _orchestrator.LinkTransferAsync(
-                        (int)transferRow.TransactionId,
-                        transferRow.LinkedCreditTransactionId.Value,
-                        transferRow.SystemTransferTagId.Value);
-                    committedItems.Add(transferRow);
-                }
-            }
-
-            // Remove committed items from the cart
-            foreach (var done in committedItems)
-            {
-                StagedCorrections.Remove(done);
-            }
+            int committedCount = pendingItems.Count;
+            StagedCorrections.Clear();
 
             Broker.Send(new ToastNotificationMessage(
-                $"Committed {committedItems.Count} staged change(s) successfully.",
+                $"Committed {committedCount} staged change(s) atomically.",
                 NotificationType.Success));
 
-            // Refresh parent ledger grid and balances
+            // Refresh parent ledger grid, taxonomy lists, and balances
             if (OnCommitCompletedAsync != null)
             {
                 await OnCommitCompletedAsync();
             }
 
-            // Close the modal if everything committed cleanly
-            if (StagedCorrections.Count == 0)
-            {
-                IsVisible = false;
-                CloseAction?.Invoke();
-            }
+            IsVisible = false;
+            CloseAction?.Invoke();
+        }
+        catch (InvalidOperationException)
+        {
+            // Orchestrator already broadcasted the specific warning toast; keep modal open for user correction
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled; keep staged cart intact
         }
         catch (Exception)
         {
-            // Orchestrator logs and broadcasts the specific error; keep modal open for retry
+            // Orchestrator logged and broadcasted CrudErrorMessage; keep modal open for retry
             Broker.Send(new ToastNotificationMessage(
-                "One or more staged changes failed to commit. Review and try again.",
+                "Batch commit failed and was rolled back. Review your changes and try again.",
                 NotificationType.Error));
         }
         finally
@@ -339,6 +323,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
                 Credit = row.CorrectedCredit,
                 TargetTagId = resolvedTagId,
                 PayeeId = resolvedPayeeId,
+                ReviewStatus = row.ReviewStatus,
                 Memo = row.NewMemo ?? string.Empty,
                 Source = row.Source,
                 RawDescription = row.RawDescription
@@ -480,4 +465,9 @@ public class TransactionCorrectionRowViewModel : ObservableObject
     /// Resolved System Transfer Tag ID when OperationType == LinkTransfer.
     /// </summary>
     public int? SystemTransferTagId { get; set; }
+
+    /// <summary>
+    /// Updated ReviewStatus flags to persist on standard Edit operations.
+    /// </summary>
+    public ReviewFlags ReviewStatus { get; set; } = ReviewFlags.None;
 }

@@ -22,7 +22,7 @@ namespace IncomeExpenditureTracker.UI.TransactionReview;
 /// Manages cross-page SQLite filtering and sorting, MasterData taxonomy lookups,
 /// inline editing, split transactions, transfer linking, bulk actions, and staged checkout.
 /// </summary>
-public partial class TransactionReviewViewModel : ViewModelBase
+public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
 {
     // =============================================================================
     // 1. DEPENDENCIES & INTERNAL STATE
@@ -43,6 +43,14 @@ public partial class TransactionReviewViewModel : ViewModelBase
     private Dictionary<int, string> _tagNamesById = new();
     private Dictionary<string, int> _payeeIdsByName = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, int> _tagIdsByName = new(StringComparer.OrdinalIgnoreCase);
+
+    private CancellationTokenSource? _refreshCts;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsNotBusy))]
+    private bool _isBusy = false;
+
+    public bool IsNotBusy => !IsBusy;
 
     // =============================================================================
     // 2. ZONE 1: TOP ACTION BAR (FILTERS, SEARCH, SORTING & BALANCE WIDGET)
@@ -101,6 +109,26 @@ public partial class TransactionReviewViewModel : ViewModelBase
         TagFilter.HasSelection ||
         PayeeFilter.HasSelection;
 
+    /// <summary>
+    /// Controls whether the Zone 1 Action Bar shows the full filter panel (true)
+    /// or the compact quick-view strip (false).
+    /// </summary>
+    [ObservableProperty]
+    private bool _isActionBarExpanded = true;
+
+    /// <summary>
+    /// Count of currently active filter dimensions, displayed as a badge when the action bar is collapsed.
+    /// </summary>
+    public int ActiveFilterCount =>
+        (IsTriageMode ? 1 : 0) +
+        (!string.IsNullOrWhiteSpace(SearchText) ? 1 : 0) +
+        (StartDate.HasValue ? 1 : 0) +
+        (EndDate.HasValue ? 1 : 0) +
+        (AccountFilter.HasSelection ? 1 : 0) +
+        (BatchFilter.HasSelection ? 1 : 0) +
+        (TagFilter.HasSelection ? 1 : 0) +
+        (PayeeFilter.HasSelection ? 1 : 0);
+
     // Highlighted Balance Widgets (Always-visible Global Total + Conditional Selected Accounts)
     [ObservableProperty]
     private decimal _totalGlobalBalance = 0m;
@@ -134,7 +162,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
     // Filter & Search Change Hooks
     partial void OnStartDateChanged(DateTimeOffset? value)
     {
-        OnPropertyChanged(nameof(HasActiveFilters));
+        NotifyFilterStateChanged();
         if (_isInitializing) return;
         _currentOffset = 0;
         _ = RefreshGridAsync();
@@ -142,7 +170,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     partial void OnEndDateChanged(DateTimeOffset? value)
     {
-        OnPropertyChanged(nameof(HasActiveFilters));
+        NotifyFilterStateChanged();
         if (_isInitializing) return;
         _currentOffset = 0;
         _ = RefreshGridAsync();
@@ -165,7 +193,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     partial void OnSearchTextChanged(string value)
     {
-        OnPropertyChanged(nameof(HasActiveFilters));
+        NotifyFilterStateChanged();
         if (_isInitializing) return;
 
         // Debounce live search by 300ms to avoid firing a SQLite query on every keystroke
@@ -185,7 +213,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
                     await RefreshGridAsync();
                 });
             }
-            catch (TaskCanceledException) { }
+            catch (OperationCanceledException) { }
         }, token);
     }
 
@@ -333,7 +361,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
     public ObservableCollection<string> AvailableTags { get; } = new();
 
     // Split Transaction Lines & Live Allocation Summary
-    public ObservableCollection<SplitLineViewModel> MockSplitTransactions { get; } = new();
+    public ObservableCollection<SplitLineViewModel> SplitTransactions { get; } = new();
 
     [ObservableProperty] private decimal _splitTargetAmount = 0m;
     [ObservableProperty] private decimal _splitAllocatedAmount = 0m;
@@ -484,8 +512,20 @@ public partial class TransactionReviewViewModel : ViewModelBase
     // =============================================================================
 
     [RelayCommand]
+    private void ToggleActionBar()
+    {
+        IsActionBarExpanded = !IsActionBarExpanded;
+    }
+
+    [RelayCommand]
     private async Task RefreshGridAsync()
     {
+        // Cancel any previous in-flight query so stale results never overwrite newer ones
+        _refreshCts?.Cancel();
+        _refreshCts?.Dispose();
+        _refreshCts = new CancellationTokenSource();
+        var ct = _refreshCts.Token;
+
         try
         {
             // Collect multi-select filter IDs (pass null when empty so SQL skips the IN clause)
@@ -510,13 +550,16 @@ public partial class TransactionReviewViewModel : ViewModelBase
             );
 
             // Execute grid fetch and balance aggregations concurrently for lower latency
-            var gridTask = _orchestrator.GetTransactionsAsync(filters);
-            var globalBalanceTask = _orchestrator.GetTotalGlobalBalanceAsync();
+            var gridTask = _orchestrator.GetTransactionsAsync(filters, ct);
+            var globalBalanceTask = _orchestrator.GetTotalGlobalBalanceAsync(ct);
             var filteredBalanceTask = selectedAccountIds.Count > 0
-                ? _orchestrator.GetAccountsBalanceSumAsync(selectedAccountIds)
+                ? _orchestrator.GetAccountsBalanceSumAsync(selectedAccountIds, ct)
                 : Task.FromResult(0m);
 
             await Task.WhenAll(gridTask, globalBalanceTask, filteredBalanceTask);
+
+            // Latest-wins guard: if a newer filter/search arrived while awaiting, discard these results
+            if (ct.IsCancellationRequested) return;
 
             var result = gridTask.Result;
             var items = result.Items.ToList();
@@ -550,6 +593,12 @@ public partial class TransactionReviewViewModel : ViewModelBase
                 }
             }
 
+            // Create a dictionary of staged edits by transaction ID
+
+            var stagedEditsById = StagingViewModel.StagedCorrections
+                .Where(c => c.OperationType == StagedOperationType.Edit)
+                .ToDictionary(c => (int)c.TransactionId);
+
             foreach (var txn in items)
             {
                 var accountName = _accountNamesById.TryGetValue(txn.AccountId, out var accName)
@@ -565,6 +614,19 @@ public partial class TransactionReviewViewModel : ViewModelBase
                     : null;
 
                 var row = TransactionRowViewModel.FromEntity(txn, accountName, payeeName, tagName);
+
+                // Re-overlay pending staged edits so navigating pages never hides unsaved changes
+                if (stagedEditsById.TryGetValue(row.Id, out var stagedEdit))
+                {
+                    row.Date = stagedEdit.Date;
+                    row.Debit = stagedEdit.CorrectedDebit;
+                    row.Credit = stagedEdit.CorrectedCredit;
+                    row.PayeeName = stagedEdit.NewPayee;
+                    row.TagName = stagedEdit.NewTag;
+                    row.Memo = stagedEdit.NewMemo;
+                    row.ReviewStatus = stagedEdit.ReviewStatus;
+                }
+
                 row.IsStaged = stagedIds.Contains(row.Id);
                 row.PropertyChanged += OnTransactionRowPropertyChanged;
                 _rawTransactions.Add(row);
@@ -585,19 +647,23 @@ public partial class TransactionReviewViewModel : ViewModelBase
             CanGoPrevious = _currentOffset > 0;
             CanGoNext = (_currentOffset + SelectedPageSize) < _totalCount;
         }
+        catch (OperationCanceledException)
+        {
+            // Expected when user types rapidly or changes filters quickly; ignore silently
+        }
         catch (Exception)
         {
-            Broker.Send(new ToastNotificationMessage("Failed to load transactions.", NotificationType.Error));
+            if (!ct.IsCancellationRequested)
+            {
+                Broker.Send(new ToastNotificationMessage("Failed to load transactions.", NotificationType.Error));
+            }
         }
     }
-    // =============================================================================
-    // REUSABLE MULTI-SELECT SEARCHABLE FILTER VIEWMODEL
-    // =============================================================================
 
     [RelayCommand]
     private async Task ToggleTriageModeAsync()
     {
-        OnPropertyChanged(nameof(HasActiveFilters));
+        NotifyFilterStateChanged();
         _currentOffset = 0;
         await RefreshGridAsync();
     }
@@ -641,7 +707,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
             _isInitializing = false;
             OnPropertyChanged(nameof(HasFilteredAccounts));
             OnPropertyChanged(nameof(IsBatchSelected));
-            OnPropertyChanged(nameof(HasActiveFilters));
+            NotifyFilterStateChanged();
         }
 
         await RefreshGridAsync();
@@ -691,6 +757,25 @@ public partial class TransactionReviewViewModel : ViewModelBase
     {
         if (SelectedTransaction == null) return;
 
+        if (EditDebit < 0 || EditCredit < 0)
+        {
+            Broker.Send(new ToastNotificationMessage("Debit and Credit amounts cannot be negative.", NotificationType.Warning));
+            return;
+        }
+
+        if (EditDebit > 0 && EditCredit > 0)
+        {
+            Broker.Send(new ToastNotificationMessage("A transaction cannot have both a positive Debit and a positive Credit.", NotificationType.Warning));
+            return;
+        }
+
+        if (SelectedTransaction.IsSplitParent &&
+            (EditDebit != SelectedTransaction.Debit || EditCredit != SelectedTransaction.Credit))
+        {
+            Broker.Send(new ToastNotificationMessage("Cannot change amounts on a Split Parent. Stage a Revert Split first.", NotificationType.Warning));
+            return;
+        }
+
         decimal originalDebit = SelectedTransaction.Debit;
         decimal originalCredit = SelectedTransaction.Credit;
 
@@ -710,6 +795,19 @@ public partial class TransactionReviewViewModel : ViewModelBase
         {
             SelectedTransaction.ReviewStatus &= ~ReviewFlags.MissingTag;
         }
+
+        // Clear all resolved triage flags
+        if ((EditDebit > 0 || EditCredit > 0) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.InvalidAmount))
+            SelectedTransaction.ReviewStatus &= ~ReviewFlags.InvalidAmount;
+
+        if (EditDate.HasValue && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.InvalidDate))
+            SelectedTransaction.ReviewStatus &= ~ReviewFlags.InvalidDate;
+
+        if (!string.IsNullOrWhiteSpace(SelectedTransaction.PayeeName) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.MissingPayee))
+            SelectedTransaction.ReviewStatus &= ~ReviewFlags.MissingPayee;
+
+        if (!string.IsNullOrWhiteSpace(SelectedTransaction.TagName) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.MissingTag))
+            SelectedTransaction.ReviewStatus &= ~ReviewFlags.MissingTag;
 
         StageOrUpdateCorrection(SelectedTransaction, originalDebit, originalCredit);
         SelectedTransaction.IsStaged = true;
@@ -831,6 +929,18 @@ public partial class TransactionReviewViewModel : ViewModelBase
             return;
         }
 
+        if (debitTx.IsTransfer || creditTx.IsTransfer)
+        {
+            Broker.Send(new ToastNotificationMessage("One or both transactions are already linked as a transfer.", NotificationType.Warning));
+            return;
+        }
+
+        if (debitTx.IsSplitParent || creditTx.IsSplitParent)
+        {
+            Broker.Send(new ToastNotificationMessage("Cannot link a split parent transaction as a transfer.", NotificationType.Warning));
+            return;
+        }
+
         if (debitTx.Debit != creditTx.Credit)
         {
             Broker.Send(new ToastNotificationMessage($"Transfer amounts must match exactly (Debit: {debitTx.Debit:N2} vs Credit: {creditTx.Credit:N2}).", NotificationType.Warning));
@@ -882,14 +992,14 @@ public partial class TransactionReviewViewModel : ViewModelBase
     {
         var line = new SplitLineViewModel
         {
-            LineNumber = MockSplitTransactions.Count + 1,
+            LineNumber = SplitTransactions.Count + 1,
             SplitAmount = SplitRemainingAmount > 0 ? SplitRemainingAmount.ToString("0.00") : "0.00",
             SplitTag = string.Empty,
             SplitPayee = string.Empty
         };
 
         line.PropertyChanged += OnSplitLinePropertyChanged;
-        MockSplitTransactions.Add(line);
+        SplitTransactions.Add(line);
         RecalculateSplitSummary();
     }
 
@@ -899,12 +1009,12 @@ public partial class TransactionReviewViewModel : ViewModelBase
         if (splitLine == null) return;
 
         splitLine.PropertyChanged -= OnSplitLinePropertyChanged;
-        MockSplitTransactions.Remove(splitLine);
+        SplitTransactions.Remove(splitLine);
 
         // Re-index remaining split card headers
-        for (int i = 0; i < MockSplitTransactions.Count; i++)
+        for (int i = 0; i < SplitTransactions.Count; i++)
         {
-            MockSplitTransactions[i].LineNumber = i + 1;
+            SplitTransactions[i].LineNumber = i + 1;
         }
 
         RecalculateSplitSummary();
@@ -917,25 +1027,68 @@ public partial class TransactionReviewViewModel : ViewModelBase
     [RelayCommand]
     private async Task CommitSplitAsync()
     {
-        if (SelectedTransaction == null || !MockSplitTransactions.Any()) return;
+        if (SelectedTransaction == null || !SplitTransactions.Any()) return;
+
+        if (SelectedTransaction.IsSplitParent)
+        {
+            Broker.Send(new ToastNotificationMessage("This transaction is already split. Stage a Revert Split first.", NotificationType.Warning));
+            return;
+        }
+
+        if (SelectedTransaction.ParentTransactionId.HasValue)
+        {
+            Broker.Send(new ToastNotificationMessage("Cannot split a child split transaction.", NotificationType.Warning));
+            return;
+        }
+
+        if (SelectedTransaction.IsTransfer)
+        {
+            Broker.Send(new ToastNotificationMessage("Cannot split a linked transfer transaction.", NotificationType.Warning));
+            return;
+        }
 
         decimal targetTotal = SelectedTransaction.Debit > 0 ? SelectedTransaction.Debit : SelectedTransaction.Credit;
         decimal currentSplitTotal = 0m;
         var childTransactions = new List<Transaction>();
 
-        foreach (var split in MockSplitTransactions)
+        foreach (var split in SplitTransactions)
         {
             if (decimal.TryParse(split.SplitAmount, out decimal amount) && amount > 0)
             {
                 currentSplitTotal += amount;
 
-                int? tagId = (!string.IsNullOrWhiteSpace(split.SplitTag) && _tagIdsByName.TryGetValue(split.SplitTag.Trim(), out var resolvedTagId))
-                    ? resolvedTagId
-                    : null;
+                int? tagId = null;
+                if (!string.IsNullOrWhiteSpace(split.SplitTag))
+                {
+                    var tagName = split.SplitTag.Trim();
+                    if (!_tagIdsByName.TryGetValue(tagName, out int resolvedTagId))
+                    {
+                        resolvedTagId = await _masterDataOrchestrator.GetOrCreateTagAsync(tagName);
+                        _tagIdsByName[tagName] = resolvedTagId;
+                        _tagNamesById[resolvedTagId] = tagName;
+                        if (!AvailableTags.Contains(tagName)) AvailableTags.Add(tagName);
+                    }
+                    tagId = resolvedTagId;
+                }
 
-                int? payeeId = (!string.IsNullOrWhiteSpace(split.SplitPayee) && _payeeIdsByName.TryGetValue(split.SplitPayee.Trim(), out var resolvedPayeeId))
-                    ? resolvedPayeeId
-                    : null;
+                int? payeeId = null;
+                if (!string.IsNullOrWhiteSpace(split.SplitPayee))
+                {
+                    var payeeName = split.SplitPayee.Trim();
+                    if (!_payeeIdsByName.TryGetValue(payeeName, out int resolvedPayeeId))
+                    {
+                        var created = await _masterDataOrchestrator.CreatePayeeAsync(new Payee { Name = payeeName });
+                        resolvedPayeeId = created.Id;
+                        _payeeIdsByName[payeeName] = resolvedPayeeId;
+                        _payeeNamesById[resolvedPayeeId] = payeeName;
+                        if (!AvailablePayees.Contains(payeeName)) AvailablePayees.Add(payeeName);
+                    }
+                    payeeId = resolvedPayeeId;
+                }
+
+                var childFlags = ReviewFlags.None;
+                if (!tagId.HasValue) childFlags |= ReviewFlags.MissingTag;
+                if (!payeeId.HasValue) childFlags |= ReviewFlags.MissingPayee;
 
                 childTransactions.Add(new Transaction
                 {
@@ -944,7 +1097,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
                     Credit = SelectedTransaction.Credit > 0 ? amount : 0,
                     TagId = tagId,
                     PayeeId = payeeId,
-                    ReviewStatus = ReviewFlags.None,
+                    ReviewStatus = childFlags,
                     RawAmountText = SelectedTransaction.Debit > 0 ? $"Dr: {amount:N2}" : $"Cr: {amount:N2}"
                 });
             }
@@ -1046,7 +1199,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
     [RelayCommand]
     private async Task PreviousPageAsync()
     {
-        if (!CanGoPrevious) return;
+        if (IsBusy || !CanGoPrevious) return;
 
         _currentOffset = Math.Max(0, _currentOffset - SelectedPageSize);
         await RefreshGridAsync();
@@ -1055,7 +1208,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
     [RelayCommand]
     private async Task NextPageAsync()
     {
-        if (!CanGoNext) return;
+        if (IsBusy || !CanGoNext) return;
 
         _currentOffset += SelectedPageSize;
         await RefreshGridAsync();
@@ -1064,30 +1217,54 @@ public partial class TransactionReviewViewModel : ViewModelBase
     [RelayCommand]
     private async Task RevertBatchAsync()
     {
-        var selectedBatchIds = BatchFilter.SelectedIds;
-        if (selectedBatchIds.Count != 1)
+        if (IsBusy) return;
+
+        if (HasStagedEdits)
         {
-            Broker.Send(new ToastNotificationMessage("Select exactly one import batch to revert.", NotificationType.Warning));
+            Broker.Send(new ToastNotificationMessage(
+                "Commit or discard pending staged changes before reverting an import batch.",
+                NotificationType.Warning));
             return;
         }
 
-        await _orchestrator.RevertImportBatchAsync(selectedBatchIds[0]);
+        IsBusy = true;
+        try
+        {
+            var selectedBatchIds = BatchFilter.SelectedIds;
+            if (selectedBatchIds.Count != 1)
+            {
+                Broker.Send(new ToastNotificationMessage("Select exactly one import batch to revert.", NotificationType.Warning));
+                return;
+            }
 
-        _isInitializing = true;
-        BatchFilter.ClearSilently();
-        await LoadMasterDataAsync();
-        _isInitializing = false;
+            await _orchestrator.RevertImportBatchAsync(selectedBatchIds[0]);
 
-        OnPropertyChanged(nameof(IsBatchSelected));
-        OnPropertyChanged(nameof(HasActiveFilters));
+            _isInitializing = true;
+            BatchFilter.ClearSilently();
+            await LoadMasterDataAsync();
+            _isInitializing = false;
 
-        _currentOffset = 0;
-        await RefreshGridAsync();
+            OnPropertyChanged(nameof(IsBatchSelected));
+            NotifyFilterStateChanged();
+
+            _currentOffset = 0;
+            await RefreshGridAsync();
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     // =============================================================================
     // 14. INTERNAL EVENT HANDLERS & HELPERS
     // =============================================================================
+
+    private void NotifyFilterStateChanged()
+    {
+        OnPropertyChanged(nameof(HasActiveFilters));
+        OnPropertyChanged(nameof(ActiveFilterCount));
+    }
 
     private void OnStagedCorrectionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
@@ -1137,6 +1314,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
             existing.NewMemo = row.Memo;
             existing.CorrectedDebit = row.Debit;
             existing.CorrectedCredit = row.Credit;
+            existing.ReviewStatus = row.ReviewStatus;
         }
         else
         {
@@ -1155,6 +1333,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
                 CorrectedCredit = row.Credit,
                 Source = row.SanitizedSource,
                 RawDescription = row.RawDescription,
+                ReviewStatus = row.ReviewStatus,
                 OperationType = StagedOperationType.Edit,
                 ActionSummary = "Edit"
             });
@@ -1185,7 +1364,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(HasFilteredAccounts));
         OnPropertyChanged(nameof(IsBatchSelected));
-        OnPropertyChanged(nameof(HasActiveFilters));
+        NotifyFilterStateChanged();
 
         if (_isInitializing) return;
 
@@ -1203,11 +1382,11 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void ClearSplitLines()
     {
-        foreach (var line in MockSplitTransactions)
+        foreach (var line in SplitTransactions)
         {
             line.PropertyChanged -= OnSplitLinePropertyChanged;
         }
-        MockSplitTransactions.Clear();
+        SplitTransactions.Clear();
     }
 
     private void RecalculateSplitSummary()
@@ -1219,7 +1398,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
         decimal allocated = 0m;
         int validLines = 0;
 
-        foreach (var line in MockSplitTransactions)
+        foreach (var line in SplitTransactions)
         {
             if (decimal.TryParse(line.SplitAmount, out decimal amt) && amt > 0)
             {
@@ -1265,6 +1444,22 @@ public partial class TransactionReviewViewModel : ViewModelBase
             return $"{institution} ({acc.AccountType})";
 
         return institution;
+    }
+
+    public void Dispose()
+    {
+        _searchDebounceCts?.Cancel();
+        _searchDebounceCts?.Dispose();
+        _refreshCts?.Cancel();
+        _refreshCts?.Dispose();
+
+        StagingViewModel.StagedCorrections.CollectionChanged -= OnStagedCorrectionsChanged;
+
+        foreach (var row in _rawTransactions)
+            row.PropertyChanged -= OnTransactionRowPropertyChanged;
+
+        ClearSplitLines();
+        GC.SuppressFinalize(this);
     }
 }
 

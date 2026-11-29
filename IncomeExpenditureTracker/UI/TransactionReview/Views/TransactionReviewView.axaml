@@ -8,20 +8,6 @@
              x:DataType="vm:TransactionReviewViewModel">
 
     <!-- =========================================================================
-         LOCAL DATAGRID STYLES (Preserves crisp column header borders during resize)
-         ========================================================================= -->
-    <UserControl.Styles>
-        <Style Selector="DataGridColumnHeader">
-            <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
-            <Setter Property="BorderThickness" Value="0,0,1,1" />
-            <Setter Property="SeparatorBrush" Value="{DynamicResource BorderSubtle}" />
-            <Setter Property="AreSeparatorsVisible" Value="True" />
-            <Setter Property="Padding" Value="10,8" />
-        </Style>
-    </UserControl.Styles>
-
-    <!-- =========================================================================
          ROOT LAYOUT: Main Ledger Workspace (Col 0) + Slide-In Edit Panel (Col 1)
          ========================================================================= -->
     <Grid ColumnDefinitions="*,Auto">
@@ -32,80 +18,93 @@
         <Grid Grid.Column="0" RowDefinitions="Auto,*,Auto" MinWidth="0">
 
             <!-- =================================================================
-                 ZONE 1: TOP ACTION BAR (Triage, Search, Balance Pills & Filters)
+                 ZONE 1: TOP ACTION BAR (Collapsible Quick-View & Full Filter Panel)
                  ================================================================= -->
-            <Border Grid.Row="0" Classes="Card" Margin="20,20,20,10" Padding="18,16">
-                <StackPanel Spacing="14">
+            <Border Grid.Row="0" Classes="Card" Margin="20,16,20,8" Padding="16,12">
+                <StackPanel>
 
-                    <!-- Row 0: Triage Mode + Live Search (Left) | Balance Pills + Review Edits (Right) -->
-                    <Grid ColumnDefinitions="*,Auto">
+                    <!-- =========================================================
+                         COLLAPSED QUICK-VIEW STRIP (Search, Sort, Balance, Expand)
+                         ========================================================= -->
+                    <Grid ColumnDefinitions="*,Auto"
+                          IsVisible="{Binding !IsActionBarExpanded}">
 
-                        <!-- Left Controls -->
+                        <!-- Left Quick Actions: Search + Sort + Active Filter Pill -->
                         <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal"
-                                        Spacing="10"
-                                        Margin="0,0,20,6"
-                                        VerticalAlignment="Center">
-                                <TextBlock Text="{DynamicResource Locale_Ledger_TriageMode_Label}"
-                                           Classes="FormLabel"
-                                           VerticalAlignment="Center" />
-                                <ToggleSwitch IsChecked="{Binding IsTriageMode}"
-                                              Command="{Binding ToggleTriageModeCommand}"
-                                              VerticalAlignment="Center" />
-                            </StackPanel>
-
                             <TextBox Text="{Binding SearchText}"
                                      Watermark="{DynamicResource Locale_Ledger_Search_Placeholder}"
-                                     MinWidth="240"
-                                     MaxWidth="360"
-                                     Margin="0,0,15,6"
+                                     MinWidth="220"
+                                     MaxWidth="300"
+                                     Margin="0,2,12,2"
                                      VerticalAlignment="Center" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2,12,2" VerticalAlignment="Center">
+                                <ComboBox ItemsSource="{Binding SortByOptions}"
+                                          SelectedItem="{Binding SelectedSortBy}"
+                                          MinWidth="105" />
+                                <Button Content="{Binding SortDirectionIcon}"
+                                        Classes="Secondary"
+                                        Command="{Binding ToggleSortDirectionCommand}"
+                                        ToolTip.Tip="{Binding SortDirectionTooltip}"
+                                        FontWeight="Bold"
+                                        Padding="10,6" />
+                            </StackPanel>
+
+                            <!-- Quick Reset when filters are active while collapsed -->
+                            <Button Content="{DynamicResource Locale_Ledger_ResetFilters_Button}"
+                                    Classes="Secondary"
+                                    Command="{Binding ClearFiltersCommand}"
+                                    IsVisible="{Binding HasActiveFilters}"
+                                    FontSize="12"
+                                    Padding="10,6"
+                                    Margin="0,2,8,2"
+                                    VerticalAlignment="Center" />
                         </WrapPanel>
 
-                        <!-- Right Metrics & Staging Checkout Trigger -->
+                        <!-- Right Quick Metrics: Compact Balances + Review Badge + Expand Toggle -->
                         <StackPanel Grid.Column="1"
                                     Orientation="Horizontal"
-                                    Spacing="10"
+                                    Spacing="8"
                                     VerticalAlignment="Center"
-                                    Margin="0,0,0,6">
+                                    Margin="8,2,0,2">
 
-                            <!-- Conditional Selected Accounts Balance Pill (Hidden unless 1+ accounts filtered) -->
+                            <!-- Compact Selected Accounts Balance Pill -->
                             <Border Background="{DynamicResource BackgroundPrimary}"
                                     BorderBrush="{DynamicResource AccentSuccess}"
                                     BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="12,8"
+                                    CornerRadius="6"
+                                    Padding="10,5"
                                     IsVisible="{Binding HasFilteredAccounts}"
                                     VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="{DynamicResource Locale_Ledger_FilteredAccountBalance_Label}"
-                                               VerticalAlignment="Center"
                                                Foreground="{DynamicResource TextSecondary}"
-                                               FontSize="12" />
+                                               FontSize="11"
+                                               VerticalAlignment="Center" />
                                     <TextBlock Text="{Binding FilteredAccountBalance, StringFormat='{}{0:N2}'}"
                                                FontWeight="Bold"
-                                               FontSize="15"
+                                               FontSize="13"
                                                Foreground="{DynamicResource AccentSuccess}"
                                                FontFeatures="tnum"
                                                VerticalAlignment="Center" />
                                 </StackPanel>
                             </Border>
 
-                            <!-- Always-Visible Global Total Balance Pill -->
+                            <!-- Compact Global Total Balance Pill -->
                             <Border Background="{DynamicResource BackgroundPrimary}"
                                     BorderBrush="{DynamicResource AccentIndigo}"
                                     BorderThickness="1"
-                                    CornerRadius="8"
-                                    Padding="14,8"
+                                    CornerRadius="6"
+                                    Padding="10,5"
                                     VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="{DynamicResource Locale_Ledger_TotalBalance_Label}"
-                                               VerticalAlignment="Center"
                                                Foreground="{DynamicResource TextSecondary}"
-                                               FontSize="13" />
+                                               FontSize="11"
+                                               VerticalAlignment="Center" />
                                     <TextBlock Text="{Binding TotalGlobalBalance, StringFormat='{}{0:N2}'}"
                                                FontWeight="Bold"
-                                               FontSize="16"
+                                               FontSize="13"
                                                Foreground="{DynamicResource TextPrimary}"
                                                FontFeatures="tnum"
                                                VerticalAlignment="Center" />
@@ -116,303 +115,441 @@
                             <Button Classes="Primary"
                                     Command="{Binding ReviewPendingEditsCommand}"
                                     IsVisible="{Binding HasStagedEdits}"
+                                    Padding="12,6"
                                     VerticalAlignment="Center">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
                                     <TextBlock Text="{DynamicResource Locale_Ledger_ReviewEdits_Label}"
+                                               FontSize="12"
                                                VerticalAlignment="Center" />
                                     <Border Background="{DynamicResource AccentIndigoHover}"
-                                            CornerRadius="12"
-                                            Padding="8,2">
+                                            CornerRadius="10"
+                                            Padding="7,1">
                                         <TextBlock Text="{Binding StagedEditsCount}"
-                                                   Foreground="#FFFFFF"
+                                                   Foreground="{DynamicResource TextOnAccent}"
                                                    FontWeight="Bold"
                                                    FontSize="11" />
                                     </Border>
                                 </StackPanel>
                             </Button>
+
+                            <!-- Expand Full Action Bar Button (Shows active filter count badge) -->
+                            <Button Classes="Secondary"
+                                    Command="{Binding ToggleActionBarCommand}"
+                                    ToolTip.Tip="{DynamicResource Locale_Ledger_ExpandActionBar_Tooltip}"
+                                    Padding="12,6"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="{DynamicResource Locale_Ledger_Filters_Toggle_Label}"
+                                               FontSize="12"
+                                               VerticalAlignment="Center" />
+                                    <Border Background="{DynamicResource AccentIndigo}"
+                                            CornerRadius="10"
+                                            Padding="6,1"
+                                            IsVisible="{Binding HasActiveFilters}">
+                                        <TextBlock Text="{Binding ActiveFilterCount}"
+                                                   Foreground="{DynamicResource TextOnAccent}"
+                                                   FontWeight="Bold"
+                                                   FontSize="10" />
+                                    </Border>
+                                    <TextBlock Text="▾"
+                                               FontSize="12"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                     </Grid>
 
-                    <Separator Background="{DynamicResource BorderSubtle}" Opacity="0.5" />
+                    <!-- =========================================================
+                         EXPANDED FULL ACTION BAR (Triage, Search, Balances & Filters)
+                         ========================================================= -->
+                    <StackPanel Spacing="14" IsVisible="{Binding IsActionBarExpanded}">
 
-                    <!-- Row 1: Wrapping Multi-Select Filters, Grouping & Cross-Page Sorting Controls -->
-                    <WrapPanel Orientation="Horizontal">
+                        <!-- Row 0: Triage Mode + Live Search (Left) | Balance Pills + Review Edits + Minimize (Right) -->
+                        <Grid ColumnDefinitions="*,Auto">
 
-                        <!-- Start Date Filter -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_StartDate_Label}"
-                                       Classes="FormLabel" />
-                            <DatePicker SelectedDate="{Binding StartDate}"
-                                        MinWidth="140" />
-                        </StackPanel>
-
-                        <!-- End Date Filter -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_EndDate_Label}"
-                                       Classes="FormLabel" />
-                            <DatePicker SelectedDate="{Binding EndDate}"
-                                        MinWidth="140" />
-                        </StackPanel>
-
-                        <!-- Multi-Select Account Filter (Searchable Flyout + Clear) -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_Account_Label}"
-                                       Classes="FormLabel" />
-                            <Button DataContext="{Binding AccountFilter}"
-                                    x:DataType="vm:MultiSelectFilterViewModel"
-                                    Classes="Secondary"
-                                    MinWidth="190"
-                                    HorizontalContentAlignment="Stretch"
-                                    Padding="10,7">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0"
-                                               Text="{Binding SummaryText}"
-                                               TextTrimming="CharacterEllipsis"
+                            <!-- Left Controls -->
+                            <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal"
+                                            Spacing="10"
+                                            Margin="0,0,20,6"
+                                            VerticalAlignment="Center">
+                                    <TextBlock Text="{DynamicResource Locale_Ledger_TriageMode_Label}"
+                                               Classes="FormLabel"
                                                VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1"
-                                               Text="▾"
-                                               Margin="8,0,0,0"
-                                               Foreground="{DynamicResource TextSecondary}"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                                <Button.Flyout>
-                                    <Flyout Placement="BottomEdgeAlignedLeft">
-                                        <StackPanel Width="280" Spacing="10" Margin="4">
-                                            <TextBox Text="{Binding SearchQuery}"
-                                                     Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
-                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
-                                                <ItemsControl ItemsSource="{Binding Options}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:SelectableFilterOption">
-                                                            <CheckBox Content="{Binding DisplayName}"
-                                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                                      IsVisible="{Binding IsVisible}"
-                                                                      Margin="0,3" />
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </ScrollViewer>
-                                            <Separator Background="{DynamicResource BorderSubtle}" />
-                                            <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
-                                                    Classes="Secondary"
-                                                    Command="{Binding ClearSelectionCommand}"
-                                                    IsEnabled="{Binding HasSelection}"
-                                                    HorizontalAlignment="Stretch"
-                                                    HorizontalContentAlignment="Center"
-                                                    FontSize="12" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
+                                    <ToggleSwitch IsChecked="{Binding IsTriageMode}"
+                                                  Command="{Binding ToggleTriageModeCommand}"
+                                                  VerticalAlignment="Center" />
+                                </StackPanel>
 
-                        <!-- Multi-Select Tag Filter (Searchable Flyout + Clear) -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_Tag_Label}"
-                                       Classes="FormLabel" />
-                            <Button DataContext="{Binding TagFilter}"
-                                    x:DataType="vm:MultiSelectFilterViewModel"
-                                    Classes="Secondary"
-                                    MinWidth="150"
-                                    HorizontalContentAlignment="Stretch"
-                                    Padding="10,7">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0"
-                                               Text="{Binding SummaryText}"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1"
-                                               Text="▾"
-                                               Margin="8,0,0,0"
-                                               Foreground="{DynamicResource TextSecondary}"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                                <Button.Flyout>
-                                    <Flyout Placement="BottomEdgeAlignedLeft">
-                                        <StackPanel Width="240" Spacing="10" Margin="4">
-                                            <TextBox Text="{Binding SearchQuery}"
-                                                     Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
-                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
-                                                <ItemsControl ItemsSource="{Binding Options}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:SelectableFilterOption">
-                                                            <CheckBox Content="{Binding DisplayName}"
-                                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                                      IsVisible="{Binding IsVisible}"
-                                                                      Margin="0,3" />
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </ScrollViewer>
-                                            <Separator Background="{DynamicResource BorderSubtle}" />
-                                            <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
-                                                    Classes="Secondary"
-                                                    Command="{Binding ClearSelectionCommand}"
-                                                    IsEnabled="{Binding HasSelection}"
-                                                    HorizontalAlignment="Stretch"
-                                                    HorizontalContentAlignment="Center"
-                                                    FontSize="12" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
+                                <TextBox Text="{Binding SearchText}"
+                                         Watermark="{DynamicResource Locale_Ledger_Search_Placeholder}"
+                                         MinWidth="240"
+                                         MaxWidth="360"
+                                         Margin="0,0,15,6"
+                                         VerticalAlignment="Center" />
+                            </WrapPanel>
 
-                        <!-- Multi-Select Payee Filter (Searchable Flyout + Clear) -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_Payee_Label}"
-                                       Classes="FormLabel" />
-                            <Button DataContext="{Binding PayeeFilter}"
-                                    x:DataType="vm:MultiSelectFilterViewModel"
-                                    Classes="Secondary"
-                                    MinWidth="150"
-                                    HorizontalContentAlignment="Stretch"
-                                    Padding="10,7">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0"
-                                               Text="{Binding SummaryText}"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1"
-                                               Text="▾"
-                                               Margin="8,0,0,0"
-                                               Foreground="{DynamicResource TextSecondary}"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                                <Button.Flyout>
-                                    <Flyout Placement="BottomEdgeAlignedLeft">
-                                        <StackPanel Width="240" Spacing="10" Margin="4">
-                                            <TextBox Text="{Binding SearchQuery}"
-                                                     Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
-                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
-                                                <ItemsControl ItemsSource="{Binding Options}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:SelectableFilterOption">
-                                                            <CheckBox Content="{Binding DisplayName}"
-                                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                                      IsVisible="{Binding IsVisible}"
-                                                                      Margin="0,3" />
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </ScrollViewer>
-                                            <Separator Background="{DynamicResource BorderSubtle}" />
-                                            <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
-                                                    Classes="Secondary"
-                                                    Command="{Binding ClearSelectionCommand}"
-                                                    IsEnabled="{Binding HasSelection}"
-                                                    HorizontalAlignment="Stretch"
-                                                    HorizontalContentAlignment="Center"
-                                                    FontSize="12" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
+                            <!-- Right Metrics, Staging Checkout Trigger & Minimize Toggle -->
+                            <StackPanel Grid.Column="1"
+                                        Orientation="Horizontal"
+                                        Spacing="10"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,0,6">
 
-                        <!-- Multi-Select Import Batch Filter (Searchable Flyout + Clear) -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_ImportBatch_Label}"
-                                       Classes="FormLabel" />
-                            <Button DataContext="{Binding BatchFilter}"
-                                    x:DataType="vm:MultiSelectFilterViewModel"
-                                    Classes="Secondary"
-                                    MinWidth="180"
-                                    HorizontalContentAlignment="Stretch"
-                                    Padding="10,7">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Grid.Column="0"
-                                               Text="{Binding SummaryText}"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="1"
-                                               Text="▾"
-                                               Margin="8,0,0,0"
-                                               Foreground="{DynamicResource TextSecondary}"
-                                               VerticalAlignment="Center" />
-                                </Grid>
-                                <Button.Flyout>
-                                    <Flyout Placement="BottomEdgeAlignedLeft">
-                                        <StackPanel Width="280" Spacing="10" Margin="4">
-                                            <TextBox Text="{Binding SearchQuery}"
-                                                     Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
-                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
-                                                <ItemsControl ItemsSource="{Binding Options}">
-                                                    <ItemsControl.ItemTemplate>
-                                                        <DataTemplate x:DataType="vm:SelectableFilterOption">
-                                                            <CheckBox Content="{Binding DisplayName}"
-                                                                      IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                                      IsVisible="{Binding IsVisible}"
-                                                                      Margin="0,3" />
-                                                        </DataTemplate>
-                                                    </ItemsControl.ItemTemplate>
-                                                </ItemsControl>
-                                            </ScrollViewer>
-                                            <Separator Background="{DynamicResource BorderSubtle}" />
-                                            <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
-                                                    Classes="Secondary"
-                                                    Command="{Binding ClearSelectionCommand}"
-                                                    IsEnabled="{Binding HasSelection}"
-                                                    HorizontalAlignment="Stretch"
-                                                    HorizontalContentAlignment="Center"
-                                                    FontSize="12" />
-                                        </StackPanel>
-                                    </Flyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
+                                <!-- Conditional Selected Accounts Balance Pill (Hidden unless 1+ accounts filtered) -->
+                                <Border Background="{DynamicResource BackgroundPrimary}"
+                                        BorderBrush="{DynamicResource AccentSuccess}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="12,8"
+                                        IsVisible="{Binding HasFilteredAccounts}"
+                                        VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{DynamicResource Locale_Ledger_FilteredAccountBalance_Label}"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   FontSize="12" />
+                                        <TextBlock Text="{Binding FilteredAccountBalance, StringFormat='{}{0:N2}'}"
+                                                   FontWeight="Bold"
+                                                   FontSize="15"
+                                                   Foreground="{DynamicResource AccentSuccess}"
+                                                   FontFeatures="tnum"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
 
-                        <!-- Revert Batch Button (Visible only when exactly 1 specific batch is selected) -->
-                        <Button Content="{DynamicResource Locale_Ledger_RevertBatch_Button}"
-                                Background="{DynamicResource TextDanger}"
-                                Foreground="#FFFFFF"
-                                Command="{Binding RevertBatchCommand}"
-                                IsVisible="{Binding IsBatchSelected}"
-                                VerticalAlignment="Bottom"
-                                Margin="0,0,14,8" />
+                                <!-- Always-Visible Global Total Balance Pill -->
+                                <Border Background="{DynamicResource BackgroundPrimary}"
+                                        BorderBrush="{DynamicResource AccentIndigo}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="14,8"
+                                        VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{DynamicResource Locale_Ledger_TotalBalance_Label}"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   FontSize="13" />
+                                        <TextBlock Text="{Binding TotalGlobalBalance, StringFormat='{}{0:N2}'}"
+                                                   FontWeight="Bold"
+                                                   FontSize="16"
+                                                   Foreground="{DynamicResource TextPrimary}"
+                                                   FontFeatures="tnum"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
 
-                        <!-- Group By Selector -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_GroupBy_Label}"
-                                       Classes="FormLabel" />
-                            <ComboBox ItemsSource="{Binding GroupByOptions}"
-                                      SelectedItem="{Binding SelectedGroupBy}"
-                                      PlaceholderText="{DynamicResource Locale_Ledger_GroupBy_Placeholder}"
-                                      MinWidth="120" />
-                        </StackPanel>
+                                <!-- Review X Edits Badge Button -->
+                                <Button Classes="Primary"
+                                        Command="{Binding ReviewPendingEditsCommand}"
+                                        IsVisible="{Binding HasStagedEdits}"
+                                        VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Text="{DynamicResource Locale_Ledger_ReviewEdits_Label}"
+                                                   VerticalAlignment="Center" />
+                                        <Border Background="{DynamicResource AccentIndigoHover}"
+                                                CornerRadius="12"
+                                                Padding="8,2">
+                                            <TextBlock Text="{Binding StagedEditsCount}"
+                                                       Foreground="{DynamicResource TextOnAccent}"
+                                                       FontWeight="Bold"
+                                                       FontSize="11" />
+                                        </Border>
+                                    </StackPanel>
+                                </Button>
 
-                        <!-- Cross-Page Sort By + Direction Toggle -->
-                        <StackPanel Spacing="6" Margin="0,0,14,8">
-                            <TextBlock Text="{DynamicResource Locale_Ledger_SortBy_Label}"
-                                       Classes="FormLabel" />
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <ComboBox ItemsSource="{Binding SortByOptions}"
-                                          SelectedItem="{Binding SelectedSortBy}"
-                                          MinWidth="110" />
-                                <Button Content="{Binding SortDirectionIcon}"
-                                        Classes="Secondary"
-                                        Command="{Binding ToggleSortDirectionCommand}"
-                                        ToolTip.Tip="{Binding SortDirectionTooltip}"
-                                        FontWeight="Bold"
-                                        Padding="10,6" />
+                                <!-- Minimize Action Bar Button -->
+                                <Button Content="▴"
+                                        Classes="GhostIcon"
+                                        Command="{Binding ToggleActionBarCommand}"
+                                        ToolTip.Tip="{DynamicResource Locale_Ledger_CollapseActionBar_Tooltip}"
+                                        FontSize="16"
+                                        Padding="8,6"
+                                        VerticalAlignment="Center" />
                             </StackPanel>
-                        </StackPanel>
+                        </Grid>
 
-                        <!-- Reset Filters Button (Visible only when any filter is active) -->
-                        <Button Content="{DynamicResource Locale_Ledger_ResetFilters_Button}"
-                                Classes="Secondary"
-                                Command="{Binding ClearFiltersCommand}"
-                                IsVisible="{Binding HasActiveFilters}"
-                                VerticalAlignment="Bottom"
-                                Margin="0,0,10,8" />
+                        <Separator Background="{DynamicResource BorderSubtle}" Opacity="0.5" />
 
-                        <!-- Manual Refresh Button -->
-                        <Button Content="{DynamicResource Locale_Ledger_Refresh_Button}"
-                                Classes="Secondary"
-                                Command="{Binding RefreshGridCommand}"
-                                VerticalAlignment="Bottom"
-                                Margin="0,0,0,8" />
-                    </WrapPanel>
+                        <!-- Row 1: Wrapping Multi-Select Filters, Grouping & Cross-Page Sorting Controls -->
+                        <WrapPanel Orientation="Horizontal">
+
+                            <!-- Start Date Filter -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_StartDate_Label}"
+                                           Classes="FormLabel" />
+                                <DatePicker SelectedDate="{Binding StartDate}"
+                                            MinWidth="140" />
+                            </StackPanel>
+
+                            <!-- End Date Filter -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_EndDate_Label}"
+                                           Classes="FormLabel" />
+                                <DatePicker SelectedDate="{Binding EndDate}"
+                                            MinWidth="140" />
+                            </StackPanel>
+
+                            <!-- Multi-Select Account Filter (Searchable Flyout + Clear) -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_Account_Label}"
+                                           Classes="FormLabel" />
+                                <Button DataContext="{Binding AccountFilter}"
+                                        x:DataType="vm:MultiSelectFilterViewModel"
+                                        Classes="Secondary"
+                                        MinWidth="190"
+                                        HorizontalContentAlignment="Stretch"
+                                        Padding="10,7">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="{Binding SummaryText}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="▾"
+                                                   Margin="8,0,0,0"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Button.Flyout>
+                                        <Flyout Placement="BottomEdgeAlignedLeft">
+                                            <StackPanel Width="280" Spacing="10" Margin="4">
+                                                <TextBox Text="{Binding SearchQuery}"
+                                                         Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
+                                                <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                                                    <ItemsControl ItemsSource="{Binding Options}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:SelectableFilterOption">
+                                                                <CheckBox Content="{Binding DisplayName}"
+                                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                                          IsVisible="{Binding IsVisible}"
+                                                                          Margin="0,3" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
+                                                <Separator Background="{DynamicResource BorderSubtle}" />
+                                                <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
+                                                        Classes="Secondary"
+                                                        Command="{Binding ClearSelectionCommand}"
+                                                        IsEnabled="{Binding HasSelection}"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Center"
+                                                        FontSize="12" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+
+                            <!-- Multi-Select Tag Filter (Searchable Flyout + Clear) -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_Tag_Label}"
+                                           Classes="FormLabel" />
+                                <Button DataContext="{Binding TagFilter}"
+                                        x:DataType="vm:MultiSelectFilterViewModel"
+                                        Classes="Secondary"
+                                        MinWidth="150"
+                                        HorizontalContentAlignment="Stretch"
+                                        Padding="10,7">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="{Binding SummaryText}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="▾"
+                                                   Margin="8,0,0,0"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Button.Flyout>
+                                        <Flyout Placement="BottomEdgeAlignedLeft">
+                                            <StackPanel Width="240" Spacing="10" Margin="4">
+                                                <TextBox Text="{Binding SearchQuery}"
+                                                         Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
+                                                <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                                                    <ItemsControl ItemsSource="{Binding Options}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:SelectableFilterOption">
+                                                                <CheckBox Content="{Binding DisplayName}"
+                                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                                          IsVisible="{Binding IsVisible}"
+                                                                          Margin="0,3" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
+                                                <Separator Background="{DynamicResource BorderSubtle}" />
+                                                <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
+                                                        Classes="Secondary"
+                                                        Command="{Binding ClearSelectionCommand}"
+                                                        IsEnabled="{Binding HasSelection}"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Center"
+                                                        FontSize="12" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+
+                            <!-- Multi-Select Payee Filter (Searchable Flyout + Clear) -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_Payee_Label}"
+                                           Classes="FormLabel" />
+                                <Button DataContext="{Binding PayeeFilter}"
+                                        x:DataType="vm:MultiSelectFilterViewModel"
+                                        Classes="Secondary"
+                                        MinWidth="150"
+                                        HorizontalContentAlignment="Stretch"
+                                        Padding="10,7">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="{Binding SummaryText}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="▾"
+                                                   Margin="8,0,0,0"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Button.Flyout>
+                                        <Flyout Placement="BottomEdgeAlignedLeft">
+                                            <StackPanel Width="240" Spacing="10" Margin="4">
+                                                <TextBox Text="{Binding SearchQuery}"
+                                                         Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
+                                                <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                                                    <ItemsControl ItemsSource="{Binding Options}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:SelectableFilterOption">
+                                                                <CheckBox Content="{Binding DisplayName}"
+                                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                                          IsVisible="{Binding IsVisible}"
+                                                                          Margin="0,3" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
+                                                <Separator Background="{DynamicResource BorderSubtle}" />
+                                                <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
+                                                        Classes="Secondary"
+                                                        Command="{Binding ClearSelectionCommand}"
+                                                        IsEnabled="{Binding HasSelection}"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Center"
+                                                        FontSize="12" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+
+                            <!-- Multi-Select Import Batch Filter (Searchable Flyout + Clear) -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_ImportBatch_Label}"
+                                           Classes="FormLabel" />
+                                <Button DataContext="{Binding BatchFilter}"
+                                        x:DataType="vm:MultiSelectFilterViewModel"
+                                        Classes="Secondary"
+                                        MinWidth="180"
+                                        HorizontalContentAlignment="Stretch"
+                                        Padding="10,7">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Grid.Column="0"
+                                                   Text="{Binding SummaryText}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1"
+                                                   Text="▾"
+                                                   Margin="8,0,0,0"
+                                                   Foreground="{DynamicResource TextSecondary}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Button.Flyout>
+                                        <Flyout Placement="BottomEdgeAlignedLeft">
+                                            <StackPanel Width="280" Spacing="10" Margin="4">
+                                                <TextBox Text="{Binding SearchQuery}"
+                                                         Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
+                                                <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                                                    <ItemsControl ItemsSource="{Binding Options}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="vm:SelectableFilterOption">
+                                                                <CheckBox Content="{Binding DisplayName}"
+                                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                                          IsVisible="{Binding IsVisible}"
+                                                                          Margin="0,3" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </ScrollViewer>
+                                                <Separator Background="{DynamicResource BorderSubtle}" />
+                                                <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
+                                                        Classes="Secondary"
+                                                        Command="{Binding ClearSelectionCommand}"
+                                                        IsEnabled="{Binding HasSelection}"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Center"
+                                                        FontSize="12" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+
+                            <!-- Revert Batch Button (Visible only when exactly 1 specific batch is selected) -->
+                            <Button Content="{DynamicResource Locale_Ledger_RevertBatch_Button}"
+                                    Classes="Danger"
+                                    Command="{Binding RevertBatchCommand}"
+                                    IsVisible="{Binding IsBatchSelected}"
+                                    IsEnabled="{Binding IsNotBusy}"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,14,8" />
+
+                            <!-- Group By Selector -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_GroupBy_Label}"
+                                           Classes="FormLabel" />
+                                <ComboBox ItemsSource="{Binding GroupByOptions}"
+                                          SelectedItem="{Binding SelectedGroupBy}"
+                                          PlaceholderText="{DynamicResource Locale_Ledger_GroupBy_Placeholder}"
+                                          MinWidth="120" />
+                            </StackPanel>
+
+                            <!-- Cross-Page Sort By + Direction Toggle -->
+                            <StackPanel Spacing="6" Margin="0,0,14,8">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_SortBy_Label}"
+                                           Classes="FormLabel" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <ComboBox ItemsSource="{Binding SortByOptions}"
+                                              SelectedItem="{Binding SelectedSortBy}"
+                                              MinWidth="110" />
+                                    <Button Content="{Binding SortDirectionIcon}"
+                                            Classes="Secondary"
+                                            Command="{Binding ToggleSortDirectionCommand}"
+                                            ToolTip.Tip="{Binding SortDirectionTooltip}"
+                                            FontWeight="Bold"
+                                            Padding="10,6" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- Reset Filters Button (Visible only when any filter is active) -->
+                            <Button Content="{DynamicResource Locale_Ledger_ResetFilters_Button}"
+                                    Classes="Secondary"
+                                    Command="{Binding ClearFiltersCommand}"
+                                    IsVisible="{Binding HasActiveFilters}"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,10,8" />
+
+                            <!-- Manual Refresh Button -->
+                            <Button Content="{DynamicResource Locale_Ledger_Refresh_Button}"
+                                    Classes="Secondary"
+                                    Command="{Binding RefreshGridCommand}"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,0,8" />
+                        </WrapPanel>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
@@ -475,19 +612,20 @@
 
                     <!-- Main DataGrid (Unobstructed Sticky Column Headers + Persistent Borders) -->
                     <DataGrid Grid.Row="1"
-                              ItemsSource="{Binding TransactionsView}"
-                              AutoGenerateColumns="False"
-                              IsReadOnly="True"
-                              GridLinesVisibility="All"
-                              HorizontalGridLinesBrush="{DynamicResource BorderSubtle}"
-                              VerticalGridLinesBrush="{DynamicResource BorderSubtle}"
-                              HeadersVisibility="Column"
-                              SelectionMode="Single"
-                              CanUserReorderColumns="True"
-                              CanUserResizeColumns="True"
-                              HorizontalScrollBarVisibility="Auto"
-                              FontFeatures="tnum"
-                              DoubleTapped="OnRowDoubleTapped">
+                            x:Name="LedgerDataGrid"
+                            ItemsSource="{Binding TransactionsView}"
+                            AutoGenerateColumns="False"
+                            IsReadOnly="True"
+                            GridLinesVisibility="All"
+                            HorizontalGridLinesBrush="{DynamicResource BorderSubtle}"
+                            VerticalGridLinesBrush="{DynamicResource BorderSubtle}"
+                            HeadersVisibility="Column"
+                            SelectionMode="Single"
+                            CanUserReorderColumns="True"
+                            CanUserResizeColumns="True"
+                            HorizontalScrollBarVisibility="Auto"
+                            FontFeatures="tnum"
+                            DoubleTapped="OnRowDoubleTapped">
 
                         <DataGrid.Columns>
 
@@ -652,6 +790,19 @@
                             </DataGridTemplateColumn>
                         </DataGrid.Columns>
                     </DataGrid>
+
+                    <!-- Floating Scroll-to-Top Button (Revealed by code-behind once scrolled down) -->
+                    <Button x:Name="ScrollToTopButton"
+                            Grid.Row="1"
+                            Content="↑"
+                            Classes="FloatingFab"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,24,18"
+                            ZIndex="30"
+                            IsVisible="False"
+                            Click="OnScrollToTopClicked"
+                            ToolTip.Tip="{DynamicResource Locale_Ledger_ScrollToTop_Tooltip}" />
                 </Grid>
             </Border>
 
@@ -976,8 +1127,7 @@
 
                         <!-- Stage Revert Split Button (Visible only when selected row is a Split Parent) -->
                         <Button Content="{DynamicResource Locale_Ledger_Panel_StageRevertSplit_Button}"
-                                Background="{DynamicResource TextDanger}"
-                                Foreground="#FFFFFF"
+                                Classes="Danger"
                                 Command="{Binding RevertSplitCommand}"
                                 IsVisible="{Binding SelectedTransaction.IsSplitParent, FallbackValue=False}"
                                 HorizontalAlignment="Stretch"
@@ -990,7 +1140,7 @@
         <!-- =====================================================================
              ZONE 4A: FLOATING BULK ACTIONS MODAL (Z-Index 100)
              ===================================================================== -->
-        <Grid Background="#B3000000"
+        <Grid Background="{DynamicResource LightScrimBrush}"
               ZIndex="100"
               Grid.ColumnSpan="2"
               IsVisible="{Binding IsBulkActionsModalVisible}">
@@ -1019,7 +1169,7 @@
                                         Padding="10,3"
                                         VerticalAlignment="Center">
                                     <TextBlock Text="{Binding SelectedCountText}"
-                                               Foreground="#FFFFFF"
+                                               Foreground="{DynamicResource TextOnAccent}"
                                                FontSize="11"
                                                FontWeight="SemiBold" />
                                 </Border>
@@ -1125,191 +1275,10 @@
         <!-- =====================================================================
              ZONE 4B: RESPONSIVE FULL-SCREEN STAGING OVERLAY (Z-Index 105)
              ===================================================================== -->
-        <Grid Background="#CC000000"
-              ZIndex="105"
+        <Grid ZIndex="105"
               Grid.ColumnSpan="2"
               IsVisible="{Binding IsStagingModalVisible}">
-
-            <Border Classes="Card"
-                    HorizontalAlignment="Stretch"
-                    VerticalAlignment="Stretch"
-                    Margin="24"
-                    MaxWidth="1360"
-                    MaxHeight="840"
-                    Padding="0"
-                    DataContext="{Binding StagingViewModel}"
-                    x:DataType="vm:StagingReviewModalViewModel">
-                <Grid RowDefinitions="Auto,*,Auto">
-
-                    <!-- Sticky Modal Header with Top-Right Close Button -->
-                    <Border Grid.Row="0"
-                            Background="{DynamicResource BackgroundSecondary}"
-                            BorderBrush="{DynamicResource BorderSubtle}"
-                            BorderThickness="0,0,0,1"
-                            Padding="20,16"
-                            CornerRadius="8,8,0,0">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                <TextBlock Text="{DynamicResource Locale_Ledger_StagingModal_Title}"
-                                           Classes="H2"
-                                           VerticalAlignment="Center" />
-                                <Border Background="{DynamicResource AccentIndigo}"
-                                        CornerRadius="12"
-                                        Padding="10,3"
-                                        VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding TotalEditsCount}"
-                                               Foreground="#FFFFFF"
-                                               FontSize="12"
-                                               FontWeight="Bold" />
-                                </Border>
-                            </StackPanel>
-
-                            <Button Grid.Column="1"
-                                    Content="✕"
-                                    Classes="GhostIcon"
-                                    Command="{Binding CloseCommand}"
-                                    IsEnabled="{Binding !IsCommitting}"
-                                    ToolTip.Tip="{DynamicResource Locale_Ledger_StagingModal_CloseTooltip}"
-                                    FontSize="20"
-                                    Padding="8,4" />
-                        </Grid>
-                    </Border>
-
-                    <!-- Responsive Staged Corrections DataGrid -->
-                    <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="20,14">
-                        <TextBlock Grid.Row="0"
-                                   Text="{DynamicResource Locale_Ledger_StagingModal_Subtitle}"
-                                   Foreground="{DynamicResource TextSecondary}"
-                                   TextWrapping="Wrap"
-                                   FontSize="13"
-                                   Margin="0,0,0,12" />
-
-                        <DataGrid Grid.Row="1"
-                                  ItemsSource="{Binding StagedCorrections}"
-                                  AutoGenerateColumns="False"
-                                  IsReadOnly="True"
-                                  GridLinesVisibility="All"
-                                  HorizontalGridLinesBrush="{DynamicResource BorderSubtle}"
-                                  VerticalGridLinesBrush="{DynamicResource BorderSubtle}"
-                                  HeadersVisibility="Column"
-                                  CanUserReorderColumns="False"
-                                  CanUserResizeColumns="True"
-                                  HorizontalScrollBarVisibility="Auto"
-                                  VerticalScrollBarVisibility="Auto"
-                                  FontFeatures="tnum">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_ActionType}"
-                                                    Binding="{Binding ActionSummary, DataType=vm:TransactionCorrectionRowViewModel}"
-                                                    Width="160"
-                                                    MinWidth="120" />
-                                <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Date}"
-                                                    Binding="{Binding Date, StringFormat='{}{0:dd-MMM-yyyy}', DataType=vm:TransactionCorrectionRowViewModel}"
-                                                    Width="115" />
-                                <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_OriginalMerchant}"
-                                                    Binding="{Binding OriginalMerchant, DataType=vm:TransactionCorrectionRowViewModel}"
-                                                    Width="*"
-                                                    MinWidth="180" />
-                                <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_NewPayee}"
-                                                    Binding="{Binding NewPayee, DataType=vm:TransactionCorrectionRowViewModel}"
-                                                    Width="140"
-                                                    MinWidth="110" />
-                                <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_NewTag}"
-                                                    Binding="{Binding NewTag, DataType=vm:TransactionCorrectionRowViewModel}"
-                                                    Width="140"
-                                                    MinWidth="110" />
-
-                                <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Debit}" Width="120">
-                                    <DataGridTemplateColumn.CellTemplate>
-                                        <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
-                                            <TextBlock Text="{Binding CorrectedDebit, StringFormat='{}{0:N2}'}"
-                                                       HorizontalAlignment="Right"
-                                                       VerticalAlignment="Center"
-                                                       Foreground="{DynamicResource TextDanger}"
-                                                       FontFeatures="tnum"
-                                                       Margin="0,0,12,0" />
-                                        </DataTemplate>
-                                    </DataGridTemplateColumn.CellTemplate>
-                                </DataGridTemplateColumn>
-
-                                <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Credit}" Width="120">
-                                    <DataGridTemplateColumn.CellTemplate>
-                                        <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
-                                            <TextBlock Text="{Binding CorrectedCredit, StringFormat='{}{0:N2}'}"
-                                                       HorizontalAlignment="Right"
-                                                       VerticalAlignment="Center"
-                                                       Foreground="{DynamicResource AccentSuccess}"
-                                                       FontFeatures="tnum"
-                                                       Margin="0,0,12,0" />
-                                        </DataTemplate>
-                                    </DataGridTemplateColumn.CellTemplate>
-                                </DataGridTemplateColumn>
-
-                                <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_StagingModal_Actions}"
-                                                        Width="80"
-                                                        CanUserResize="False">
-                                    <DataGridTemplateColumn.CellTemplate>
-                                        <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
-                                            <Button Content="🗑"
-                                                    Classes="GhostIcon"
-                                                    Command="{Binding $parent[UserControl].((vm:TransactionReviewViewModel)DataContext).StagingViewModel.DiscardCorrectionCommand}"
-                                                    CommandParameter="{Binding}"
-                                                    IsEnabled="{Binding $parent[UserControl].((vm:TransactionReviewViewModel)DataContext).StagingViewModel.CanCommit}"
-                                                    HorizontalAlignment="Center"
-                                                    VerticalAlignment="Center"
-                                                    FontSize="16" />
-                                        </DataTemplate>
-                                    </DataGridTemplateColumn.CellTemplate>
-                                </DataGridTemplateColumn>
-                            </DataGrid.Columns>
-                        </DataGrid>
-                    </Grid>
-
-                    <!-- Responsive Sticky Modal Footer (Summary + Discard All + Commit) -->
-                    <Border Grid.Row="2"
-                            Background="{DynamicResource BackgroundSecondary}"
-                            BorderBrush="{DynamicResource BorderSubtle}"
-                            BorderThickness="0,1,0,0"
-                            Padding="20,14"
-                            CornerRadius="0,0,8,8">
-                        <Grid ColumnDefinitions="*,Auto">
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                                <TextBlock Text="{Binding FooterSummary}"
-                                           FontWeight="SemiBold"
-                                           FontSize="14"
-                                           Foreground="{DynamicResource TextPrimary}"
-                                           TextWrapping="Wrap" />
-                                <TextBlock Text="{DynamicResource Locale_Ledger_StagingModal_FooterHelper}"
-                                           Foreground="{DynamicResource TextSecondary}"
-                                           FontSize="12"
-                                           TextWrapping="Wrap"
-                                           Margin="0,3,0,0" />
-                            </StackPanel>
-
-                            <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Button Content="{DynamicResource Locale_Ledger_StagingModal_DiscardAllButton}"
-                                        Background="{DynamicResource TextDanger}"
-                                        Foreground="#FFFFFF"
-                                        Command="{Binding DiscardAllCommand}"
-                                        IsEnabled="{Binding CanCommit}"
-                                        FontSize="13"
-                                        Padding="16,10"
-                                        Margin="0,4,10,4"
-                                        VerticalAlignment="Center" />
-
-                                <Button Content="{DynamicResource Locale_Ledger_StagingModal_CommitButton}"
-                                        Classes="Primary"
-                                        Command="{Binding CommitUpdatesCommand}"
-                                        IsEnabled="{Binding CanCommit}"
-                                        FontSize="14"
-                                        FontWeight="Bold"
-                                        Padding="24,10"
-                                        Margin="0,4,0,4"
-                                        VerticalAlignment="Center" />
-                            </WrapPanel>
-                        </Grid>
-                    </Border>
-                </Grid>
-            </Border>
+            <vm:StagingReviewModalView DataContext="{Binding StagingViewModel}" />
         </Grid>
     </Grid>
 </UserControl>

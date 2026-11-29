@@ -120,4 +120,8 @@ public interface ITransactionService
     Task<decimal> GetAccountsBalanceSumAsync(
         IReadOnlyList<int> accountIds,
         CancellationToken ct = default);
+
+    Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default);
+
+    void InvalidateCache();
 }

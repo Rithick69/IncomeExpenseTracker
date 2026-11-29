@@ -12,4 +12,9 @@
     <SolidColorBrush x:Key="BorderSubtle" Color="#374151" />
     <SolidColorBrush x:Key="RowError" Color="#3A2528" />
     <BoxShadows x:Key="CardShadow">0 4 14 0 #60000000</BoxShadows>
+    <SolidColorBrush x:Key="TextOnAccent" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="TextDangerHover" Color="#DC2626" />
+    <SolidColorBrush x:Key="AccentWarning" Color="#F59E0B" />
+    <SolidColorBrush x:Key="ModalScrimBrush" Color="#CC000000" />
+    <SolidColorBrush x:Key="LightScrimBrush" Color="#B3000000" />
 </ResourceDictionary>

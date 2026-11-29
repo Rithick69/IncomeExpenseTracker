@@ -76,6 +76,11 @@
         <Setter Property="FontWeight" Value="Bold"/>
         <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
         <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
+        <Setter Property="BorderThickness" Value="0,0,1,1"/>
+        <Setter Property="SeparatorBrush" Value="{DynamicResource BorderSubtle}"/>
+        <Setter Property="AreSeparatorsVisible" Value="True"/>
+        <Setter Property="Padding" Value="10,8"/>
     </Style>
 
     <!-- TYPOGRAPHY: DASHBOARD NUMBERS -->
@@ -132,9 +137,47 @@
         <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}"/>
     </Style>
 
-    <!-- UI COMPONENT: ERROR HIGHLIGHTS -->
-    <Style Selector="TextBox.Error, ComboBox.Error">
-        <Setter Property="BorderBrush" Value="Red" />
+    <!-- UI COMPONENT: DANGER BUTTONS (Revert Batch, Revert Split, Discard All) -->
+    <Style Selector="Button.Danger">
+        <Setter Property="Background" Value="{DynamicResource TextDanger}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Padding" Value="16,10"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.Danger:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource TextDangerHover}"/>
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}"/>
+    </Style>
+
+    <!-- UI COMPONENT: FLOATING ACTION BUTTON (e.g., Scroll-to-Top) -->
+    <Style Selector="Button.FloatingFab">
+        <Setter Property="Background" Value="{DynamicResource AccentIndigo}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
+        <Setter Property="Width" Value="42"/>
+        <Setter Property="Height" Value="42"/>
+        <Setter Property="CornerRadius" Value="21"/>
+        <Setter Property="FontSize" Value="16"/>
+        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.FloatingFab:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentIndigoHover}"/>
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}"/>
+    </Style>
+
+    <!-- UI COMPONENT: VALIDATION ERROR HIGHLIGHTS & INLINE MESSAGES -->
+    <Style Selector="TextBox.Error, ComboBox.Error, AutoCompleteBox.Error, DatePicker.Error">
+        <Setter Property="BorderBrush" Value="{DynamicResource TextDanger}" />
         <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="TextBlock.ErrorText">
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextDanger}"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
 </Styles>
