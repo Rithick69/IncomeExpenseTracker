@@ -380,10 +380,17 @@
     <system:String x:Key="Locale_Ledger_Refresh_Button">Refresh</system:String>
     <system:String x:Key="Locale_Ledger_Filters_Toggle_Label">Filters</system:String>
     <system:String x:Key="Locale_Ledger_ExpandActionBar_Tooltip">Expand filters &amp; actions</system:String>
+    <system:String x:Key="Locale_Ledger_CollapseActionBar_Title">Minimize</system:String>
     <system:String x:Key="Locale_Ledger_CollapseActionBar_Tooltip">Minimize action bar</system:String>
 
     <!-- Ledger Sorting, Filters & Multi-Select -->
+    <system:String x:Key="Locale_Ledger_ImportBatch_Label">Import Batch</system:String>
+    <system:String x:Key="Locale_Ledger_AllBatches_Placeholder">All Batches</system:String>
+    <system:String x:Key="Locale_Ledger_RevertBatch_Button">Revert Batch</system:String>
+    <system:String x:Key="Locale_Ledger_GroupBy_Label">Group By</system:String>
+    <system:String x:Key="Locale_Ledger_GroupBy_Placeholder">None</system:String>
     <system:String x:Key="Locale_Ledger_SortBy_Label">Sort By</system:String>
+    <system:String x:Key="Locale_Ledger_Search_Label">Search</system:String>
     <system:String x:Key="Locale_Ledger_ResetFilters_Button">Reset</system:String>
     <system:String x:Key="Locale_Ledger_Tag_Label">Tag</system:String>
     <system:String x:Key="Locale_Ledger_Payee_Label">Payee</system:String>
@@ -426,6 +433,7 @@
     <system:String x:Key="Locale_Ledger_Grid_Debit">Debit</system:String>
     <system:String x:Key="Locale_Ledger_Grid_Credit">Credit</system:String>
     <system:String x:Key="Locale_Ledger_Grid_Status">Status</system:String>
+    <system:String x:Key="Locale_Ledger_Grid_Memo">Memo</system:String>
 
     <!-- Slide-In Edit Panel -->
     <system:String x:Key="Locale_Ledger_Panel_Title">Edit Transaction</system:String>
@@ -453,13 +461,6 @@
     <system:String x:Key="Locale_Ledger_Split_Payee_Label">Payee</system:String>
     <system:String x:Key="Locale_Ledger_Split_Remove_Button">Remove split line</system:String>
     <system:String x:Key="Locale_Ledger_AddSplitLine_Button">+ Add Split Line</system:String>
-
-    <!-- New Top Filters -->
-    <system:String x:Key="Locale_Ledger_ImportBatch_Label">Import Batch</system:String>
-    <system:String x:Key="Locale_Ledger_AllBatches_Placeholder">All Batches</system:String>
-    <system:String x:Key="Locale_Ledger_RevertBatch_Button">Revert Batch</system:String>
-    <system:String x:Key="Locale_Ledger_GroupBy_Label">Group By</system:String>
-    <system:String x:Key="Locale_Ledger_GroupBy_Placeholder">None</system:String>
 
     <!-- Bulk Actions Bar -->
     <system:String x:Key="Locale_Ledger_BulkTag_Label">Bulk Tag</system:String>

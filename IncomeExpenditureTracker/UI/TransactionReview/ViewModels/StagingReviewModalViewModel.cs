@@ -201,6 +201,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 
         IsCommitting = true;
         OnPropertyChanged(nameof(FooterSummary));
+        Broker.Send(new ShowLoadingOverlayMessage("Committing changes..."));
 
         try
         {
@@ -264,6 +265,8 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         {
             IsCommitting = false;
             OnPropertyChanged(nameof(FooterSummary));
+
+            Broker.Send(new HideLoadingOverlayMessage());
         }
     }
 

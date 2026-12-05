@@ -4,6 +4,7 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:IncomeExpenditureTracker.UI.TransactionReview"
              mc:Ignorable="d" d:DesignWidth="1400" d:DesignHeight="900"
+             x:Name="TransactionReviewRoot"
              x:Class="IncomeExpenditureTracker.UI.TransactionReview.TransactionReviewView"
              x:DataType="vm:TransactionReviewViewModel">
 
@@ -31,23 +32,54 @@
 
                         <!-- Left Quick Actions: Search + Sort + Active Filter Pill -->
                         <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBox Text="{Binding SearchText}"
-                                     Watermark="{DynamicResource Locale_Ledger_Search_Placeholder}"
-                                     MinWidth="220"
-                                     MaxWidth="300"
-                                     Margin="0,2,12,2"
-                                     VerticalAlignment="Center" />
 
-                            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2,12,2" VerticalAlignment="Center">
-                                <ComboBox ItemsSource="{Binding SortByOptions}"
-                                          SelectedItem="{Binding SelectedSortBy}"
-                                          MinWidth="105" />
-                                <Button Content="{Binding SortDirectionIcon}"
-                                        Classes="Secondary"
-                                        Command="{Binding ToggleSortDirectionCommand}"
-                                        ToolTip.Tip="{Binding SortDirectionTooltip}"
-                                        FontWeight="Bold"
-                                        Padding="10,6" />
+                            <StackPanel Spacing="4"
+                                            Margin="0,2,12,2"
+                                            VerticalAlignment="Center">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_Search_Label}"
+                                        Classes="FormLabel" />
+                                <TextBox Text="{Binding SearchText}"
+                                        Watermark="{DynamicResource Locale_Ledger_Search_Placeholder}"
+                                        MinWidth="220"
+                                        MaxWidth="300"
+                                        Margin="0,2,12,2"
+                                        VerticalAlignment="Center" />
+                            </StackPanel>
+
+                            <!-- Group By -->
+                            <StackPanel Spacing="4"
+                                        Margin="0,2,12,2"
+                                        VerticalAlignment="Center">
+
+                                <TextBlock Text="{DynamicResource Locale_Ledger_GroupBy_Label}"
+                                        Classes="FormLabel" />
+
+                                <ComboBox ItemsSource="{Binding GroupByOptions}"
+                                        SelectedItem="{Binding SelectedGroupBy}"
+                                        PlaceholderText="{DynamicResource Locale_Ledger_GroupBy_Placeholder}"
+                                        MinWidth="120" />
+                            </StackPanel>
+
+                            <!-- Sort By -->
+                            <StackPanel Spacing="4"
+                                        Margin="0,2,12,2"
+                                        VerticalAlignment="Center">
+
+                                <TextBlock Text="{DynamicResource Locale_Ledger_SortBy_Label}"
+                                        Classes="FormLabel" />
+
+                                <StackPanel Orientation="Horizontal"
+                                            Spacing="6">
+                                    <ComboBox ItemsSource="{Binding SortByOptions}"
+                                            SelectedItem="{Binding SelectedSortBy}"
+                                            MinWidth="105" />
+                                    <Button Content="{Binding SortDirectionIcon}"
+                                            Classes="Secondary"
+                                            Command="{Binding ToggleSortDirectionCommand}"
+                                            ToolTip.Tip="{Binding SortDirectionTooltip}"
+                                            FontWeight="Bold"
+                                            Padding="10,6" />
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- Quick Reset when filters are active while collapsed -->
@@ -259,13 +291,20 @@
                                 </Button>
 
                                 <!-- Minimize Action Bar Button -->
-                                <Button Content="▴"
-                                        Classes="GhostIcon"
-                                        Command="{Binding ToggleActionBarCommand}"
-                                        ToolTip.Tip="{DynamicResource Locale_Ledger_CollapseActionBar_Tooltip}"
-                                        FontSize="16"
-                                        Padding="8,6"
-                                        VerticalAlignment="Center" />
+                                <Button Command="{Binding ToggleActionBarCommand}"
+                                    ToolTip.Tip="{DynamicResource Locale_Ledger_CollapseActionBar_Tooltip}"
+                                    Background="{DynamicResource BackgroundPrimary}"
+                                    BorderBrush="{DynamicResource AccentIndigo}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="12,6"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <TextBlock Text="▴"
+                                               FontSize="16"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                             </StackPanel>
                         </Grid>
 
@@ -592,12 +631,48 @@
                                         Orientation="Horizontal"
                                         Spacing="10"
                                         VerticalAlignment="Center">
-                                <Button Content="{DynamicResource Locale_Ledger_CancelSelection_Button}"
+
+                                <!-- Column Visibility & Layout Dropdown -->
+                                <Button DataContext="{Binding ColumnVisibility}"
+                                        x:DataType="vm:ColumnVisibilityViewModel"
                                         Classes="Secondary"
-                                        Command="{Binding CancelSelectionCommand}"
-                                        IsVisible="{Binding HasSelectedTransactions}"
                                         FontSize="12"
-                                        Padding="10,6" />
+                                        Padding="12,6"
+                                        ToolTip.Tip="Customize visible table columns">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="{Binding ButtonText}"
+                                                VerticalAlignment="Center" />
+                                        <TextBlock Text="▾"
+                                                Foreground="{DynamicResource TextSecondary}"
+                                                VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <Button.Flyout>
+                                        <Flyout Placement="BottomEdgeAlignedRight">
+                                            <StackPanel Width="200" Spacing="8" Margin="4">
+                                                <CheckBox Content="Select All"
+                                                        IsChecked="{Binding IsAllSelected, Mode=TwoWay}"
+                                                        FontWeight="SemiBold" />
+                                                <Separator Background="{DynamicResource BorderSubtle}" />
+                                                <ItemsControl ItemsSource="{Binding Options}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate x:DataType="vm:ColumnToggleOption">
+                                                            <CheckBox Content="{Binding DisplayName}"
+                                                                    IsChecked="{Binding IsVisible, Mode=TwoWay}"
+                                                                    Margin="0,2" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <Separator Background="{DynamicResource BorderSubtle}" />
+                                                <Button Content="Reset Layout"
+                                                        Classes="Secondary"
+                                                        Click="OnResetColumnLayoutClicked"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Center"
+                                                        FontSize="12" />
+                                            </StackPanel>
+                                        </Flyout>
+                                    </Button.Flyout>
+                                </Button>
 
                                 <Button Content="{Binding BulkActionsButtonText}"
                                         Classes.Primary="{Binding CanOpenBulkActions}"
@@ -606,6 +681,13 @@
                                         IsEnabled="{Binding CanOpenBulkActions}"
                                         FontSize="12"
                                         Padding="14,6" />
+
+                                <Button Content="{DynamicResource Locale_Ledger_CancelSelection_Button}"
+                                        Classes="Secondary"
+                                        Command="{Binding CancelSelectionCommand}"
+                                        IsVisible="{Binding HasSelectedTransactions}"
+                                        FontSize="12"
+                                        Padding="10,6" />
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -623,19 +705,81 @@
                             SelectionMode="Single"
                             CanUserReorderColumns="True"
                             CanUserResizeColumns="True"
+                            CanUserSortColumns="True"
                             HorizontalScrollBarVisibility="Auto"
+                            ColumnReordered="OnColumnReordered"
                             FontFeatures="tnum"
                             DoubleTapped="OnRowDoubleTapped">
+
+                        <DataGrid.Styles>
+                            <Style Selector="DataGridColumnHeader">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="VerticalContentAlignment" Value="Center" />
+                                <Setter Property="Padding" Value="8,0" />
+                                <Setter Property="Template">
+                                    <ControlTemplate>
+                                        <Border x:Name="HeaderBorder"
+                                                Background="{TemplateBinding Background}"
+                                                BorderBrush="{TemplateBinding BorderBrush}"
+                                                BorderThickness="{TemplateBinding BorderThickness}"
+                                                CornerRadius="{TemplateBinding CornerRadius}">
+                                            <Grid x:Name="PART_ColumnHeaderRoot" ColumnDefinitions="*,Auto">
+                                                <Grid Grid.Column="0"
+                                                    ColumnDefinitions="*,Auto"
+                                                    Margin="{TemplateBinding Padding}">
+                                                    <ContentPresenter Grid.Column="0"
+                                                                    Content="{TemplateBinding Content}"
+                                                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                                    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                                    <Path x:Name="SortIcon"
+                                                        Grid.Column="1"
+                                                        IsVisible="False"
+                                                        Fill="{TemplateBinding Foreground}"
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        Margin="6,0,0,0"
+                                                        Width="8"
+                                                        Height="5"
+                                                        Stretch="Uniform" />
+                                                </Grid>
+                                                <Rectangle x:Name="VerticalSeparator"
+                                                        Grid.Column="1"
+                                                        Width="1"
+                                                        VerticalAlignment="Stretch"
+                                                        Fill="{TemplateBinding SeparatorBrush}"
+                                                        IsVisible="{TemplateBinding AreSeparatorsVisible}" />
+                                            </Grid>
+                                        </Border>
+                                    </ControlTemplate>
+                                </Setter>
+                            </Style>
+
+                            <Style Selector="DataGridColumnHeader:sortascending /template/ Path#SortIcon">
+                                <Setter Property="IsVisible" Value="True" />
+                                <Setter Property="Data" Value="M 0,5 L 4,0 L 8,5 Z" />
+                            </Style>
+
+                            <Style Selector="DataGridColumnHeader:sortdescending /template/ Path#SortIcon">
+                                <Setter Property="IsVisible" Value="True" />
+                                <Setter Property="Data" Value="M 0,0 L 4,5 L 8,0 Z" />
+                            </Style>
+                        </DataGrid.Styles>
 
                         <DataGrid.Columns>
 
                             <!-- Select Checkbox Column (Wider Header Select-All + Draft Row Accent Stripe) -->
-                            <DataGridTemplateColumn Width="64" CanUserResize="False">
+                            <DataGridTemplateColumn Width="56"
+                                    MinWidth="56"
+                                    CanUserResize="False"
+                                    CanUserSort="False">
                                 <DataGridTemplateColumn.Header>
                                     <CheckBox IsChecked="{Binding $parent[UserControl].((vm:TransactionReviewViewModel)DataContext).IsAllSelected, Mode=TwoWay}"
-                                              HorizontalAlignment="Center"
-                                              VerticalAlignment="Center"
-                                              ToolTip.Tip="{DynamicResource Locale_Ledger_SelectAll_Tooltip}" />
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            Padding="0"
+                                            MinWidth="0"
+                                            ToolTip.Tip="{DynamicResource Locale_Ledger_SelectAll_Tooltip}" />
                                 </DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
@@ -648,7 +792,9 @@
                                                     ToolTip.Tip="{DynamicResource Locale_Ledger_StagedEdit_Tooltip}" />
                                             <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
                                                       HorizontalAlignment="Center"
-                                                      VerticalAlignment="Center" />
+                                                      VerticalAlignment="Center"
+                                                      Padding="0"
+                                                      MinWidth="0" />
                                         </Grid>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -656,8 +802,14 @@
 
                             <!-- Quick Edit Action Column (Increased width so 'Edit' header never clips) -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Edit}"
-                                                    Width="64"
-                                                    CanUserResize="False">
+                                                    Width="72"
+                                                    CanUserResize="False"
+                                                    CanUserSort="False">
+                                <DataGridTemplateColumn.Header>
+                                    <TextBlock Text="{DynamicResource Locale_Ledger_Grid_Edit}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                </DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <Button Content="✎"
@@ -674,13 +826,18 @@
 
                             <!-- Date Column -->
                             <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Date}"
+                                                vm:TransactionReviewView.ColumnKey="Date"
+                                                IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowDate}"
                                                 Binding="{Binding Date, StringFormat='{}{0:dd-MMM-yyyy}', DataType=vm:TransactionRowViewModel}"
                                                 Width="115" />
 
                             <!-- Account Column (Entity + Type + Masked Number) -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Account}"
+                                                    vm:TransactionReviewView.ColumnKey="Account"
+                                                    IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowAccount}"
                                                     Width="195"
-                                                    MinWidth="140">
+                                                    MinWidth="140"
+                                                    SortMemberPath="AccountName">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <TextBlock Text="{Binding AccountName}"
@@ -696,8 +853,11 @@
 
                             <!-- Merchant Column (Bold Sanitized Source + Muted Raw Description + Full Tooltip) -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Merchant}"
+                                                    vm:TransactionReviewView.ColumnKey="Merchant"
+                                                    IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowMerchant}"
                                                     Width="260"
-                                                    MinWidth="180">
+                                                    MinWidth="180"
+                                                    CanUserSort="False">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <StackPanel Spacing="3" Margin="6,6" VerticalAlignment="Center" Background="Transparent">
@@ -728,17 +888,24 @@
 
                             <!-- Payee Column -->
                             <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Payee}"
+                                                vm:TransactionReviewView.ColumnKey="Payee"
+                                                IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowPayee}"
                                                 Binding="{Binding PayeeName, DataType=vm:TransactionRowViewModel}"
                                                 Width="140" />
 
                             <!-- Tag Column -->
                             <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Tag}"
+                                                vm:TransactionReviewView.ColumnKey="Tag"
+                                                IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowTag}"
                                                 Binding="{Binding TagName, DataType=vm:TransactionRowViewModel}"
                                                 Width="135" />
 
                             <!-- Debit Column -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Debit}"
-                                                    Width="120">
+                                                    vm:TransactionReviewView.ColumnKey="Debit"
+                                                    IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowDebit}"
+                                                    Width="120"
+                                                    SortMemberPath="Debit">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <TextBlock Text="{Binding Debit, StringFormat='{}{0:N2}'}"
@@ -753,7 +920,10 @@
 
                             <!-- Credit Column -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Credit}"
-                                                    Width="120">
+                                                    vm:TransactionReviewView.ColumnKey="Credit"
+                                                    IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowCredit}"
+                                                    Width="120"
+                                                    SortMemberPath="Credit">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <TextBlock Text="{Binding Credit, StringFormat='{}{0:N2}'}"
@@ -768,8 +938,15 @@
 
                             <!-- Priority Status Icon Column (Increased width so 'Status' header never clips) -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Status}"
-                                                    Width="86"
-                                                    CanUserResize="False">
+                                                    vm:TransactionReviewView.ColumnKey="Status"
+                                                    IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowStatus}"
+                                                    Width="90"
+                                                    CanUserSort="False">
+                                <DataGridTemplateColumn.Header>
+                                    <TextBlock Text="{DynamicResource Locale_Ledger_Grid_Status}"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center" />
+                                </DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <Border HorizontalAlignment="Center"
@@ -785,6 +962,24 @@
                                                        HorizontalAlignment="Center"
                                                        VerticalAlignment="Center" />
                                         </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- Memo Column (Takes Remaining Horizontal Space) -->
+                            <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Memo}"
+                                                    Width="*"
+                                                    MinWidth="160"
+                                                    CanUserSort="False">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:TransactionRowViewModel">
+                                        <TextBlock Text="{Binding Memo}"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextSecondary}"
+                                                TextWrapping="NoWrap"
+                                                TextTrimming="CharacterEllipsis"
+                                                ToolTip.Tip="{Binding Memo}"
+                                                Margin="8,0" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -1004,7 +1199,7 @@
                                 </Border>
 
                                 <!-- Vertically Stacked Split Line Cards -->
-                                <ItemsControl ItemsSource="{Binding MockSplitTransactions}">
+                                <ItemsControl ItemsSource="{Binding SplitTransactions}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:SplitLineViewModel">
                                             <Border Background="{DynamicResource BackgroundPrimary}"
@@ -1098,6 +1293,9 @@
                                 </Grid>
                             </StackPanel>
                         </Expander>
+
+                        <!-- Empty block -->
+                        <Panel Height="50" Background="Transparent" />
                     </StackPanel>
                 </ScrollViewer>
 
