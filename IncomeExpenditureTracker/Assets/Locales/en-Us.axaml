@@ -454,6 +454,7 @@
     <system:String x:Key="Locale_Ledger_Panel_Cancel_Button">Cancel</system:String>
     <system:String x:Key="Locale_Ledger_LinkTransfer_Button">Link Transfer</system:String>
     <system:String x:Key="Locale_Ledger_Panel_StageUpdates_Button">Stage Updates</system:String>
+    <system:String x:Key="Locale_Ledger_Panel_SplitFieldsLocked_Note">Date and amounts are locked on split transactions. Stage a Revert Split to re-allocate amounts.</system:String>
 
     <!-- Split Transaction Controls -->
     <system:String x:Key="Locale_Ledger_Split_Amount_Label">Amount</system:String>
@@ -488,6 +489,10 @@
     <system:String x:Key="Locale_Ledger_StagingModal_CommitButton">Commit Updates</system:String>
     <system:String x:Key="Locale_Ledger_StagingModal_DiscardAllButton">Discard All</system:String>
     <system:String x:Key="Locale_Ledger_StagingModal_CloseTooltip">Close</system:String>
+
+    <system:String x:Key="Locale_Ledger_Columns_Tooltip">Customize visible table columns</system:String>
+    <system:String x:Key="Locale_Ledger_Columns_SelectAll">Select All</system:String>
+    <system:String x:Key="Locale_Ledger_Columns_ResetLayout">Reset Layout</system:String>
 
     <!-- ========================================== -->
     <!-- REPORTS HUB MODULE                       -->

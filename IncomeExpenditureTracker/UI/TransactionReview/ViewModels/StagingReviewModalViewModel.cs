@@ -460,6 +460,17 @@ public class TransactionCorrectionRowViewModel : ObservableObject
     public List<Transaction>? SplitChildren { get; set; }
 
     /// <summary>
+    /// Human-readable child split breakdown shown beneath the parent row in the Staging Modal.
+    /// </summary>
+    public List<StagedSplitChildPreview>? SplitPreviewLines { get; set; }
+
+    /// <summary>
+    /// Controls visibility of the nested split breakdown inside DataGrid.RowDetailsTemplate.
+    /// </summary>
+    public bool HasSplitPreviewLines =>
+        OperationType == StagedOperationType.Split && SplitPreviewLines is { Count: > 0 };
+
+    /// <summary>
     /// Counterpart Credit transaction ID when OperationType == LinkTransfer (TransactionId holds the Debit ID).
     /// </summary>
     public int? LinkedCreditTransactionId { get; set; }
@@ -473,4 +484,17 @@ public class TransactionCorrectionRowViewModel : ObservableObject
     /// Updated ReviewStatus flags to persist on standard Edit operations.
     /// </summary>
     public ReviewFlags ReviewStatus { get; set; } = ReviewFlags.None;
+}
+
+/// <summary>
+/// Read-only display row for a child split line rendered inside the Staging Modal's RowDetailsTemplate.
+/// </summary>
+public sealed class StagedSplitChildPreview
+{
+    public int LineNumber { get; init; }
+    public string LineLabel => $"↳ Split #{LineNumber}";
+    public string PayeeDisplay { get; init; } = "—";
+    public string TagDisplay { get; init; } = "—";
+    public decimal Debit { get; set; }
+    public decimal Credit { get; set; }
 }

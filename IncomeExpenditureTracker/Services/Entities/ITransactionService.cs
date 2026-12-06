@@ -123,5 +123,11 @@ public interface ITransactionService
 
     Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default);
 
+    Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(
+        IReadOnlyList<int> parentIds,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
+        CancellationToken ct = default);
+
     void InvalidateCache();
 }

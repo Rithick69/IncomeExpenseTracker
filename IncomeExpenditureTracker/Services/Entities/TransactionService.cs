@@ -269,6 +269,11 @@ public class TransactionService : ITransactionService, IDisposable
             return;
         try
         {
+            const string fetchSql = @"
+                SELECT Id, Date, Debit, Credit, ReviewStatus, ParentTransactionId
+                FROM Transactions
+                WHERE Id IN @Ids;";
+
             const string sql = @"
                 UPDATE Transactions
                 SET TagId = @TargetTagId,
@@ -282,6 +287,29 @@ public class TransactionService : ITransactionService, IDisposable
 
             await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
+                var ids = correctionList.Select(c => c.TransactionId).Distinct().ToList();
+                var existingRows = (await connection.QueryAsync<Transaction>(
+                    new CommandDefinition(fetchSql, new { Ids = ids }, transaction: transaction, cancellationToken: cancelToken)))
+                    .ToDictionary(t => t.Id);
+
+                foreach (var correction in correctionList)
+                {
+                    if (!existingRows.TryGetValue(correction.TransactionId, out var existing))
+                        throw new InvalidOperationException($"Transaction #{correction.TransactionId} was not found.");
+
+                    bool isSplitFamily = existing.ParentTransactionId.HasValue ||
+                                         existing.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent);
+
+                    if (isSplitFamily &&
+                        (existing.Debit != correction.Debit ||
+                         existing.Credit != correction.Credit ||
+                         existing.Date.Date != correction.Date.Date))
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot modify Date, Debit, or Credit on split transaction #{correction.TransactionId}. Revert the split first.");
+                    }
+                }
+
                 var cmd = new CommandDefinition(
                     sql,
                     correctionList,
@@ -761,8 +789,13 @@ public class TransactionService : ITransactionService, IDisposable
 
         if (!string.IsNullOrWhiteSpace(args.SearchText))
         {
-            conditions.Add("Description LIKE @SearchText");
-            parameters.Add("@SearchText", $"%{args.SearchText}%");
+            var escaped = args.SearchText
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
+
+            conditions.Add("(Description LIKE @SearchText OR Source LIKE @SearchText OR Memo LIKE @SearchText)");
+            parameters.Add("@SearchText", $"%{escaped}%");
         }
 
         // Bitwise evaluation for specific triage banners

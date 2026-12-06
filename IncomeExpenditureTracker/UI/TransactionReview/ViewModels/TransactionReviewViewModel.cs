@@ -163,7 +163,9 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     partial void OnStartDateChanged(DateTimeOffset? value)
     {
         NotifyFilterStateChanged();
-        if (_isInitializing) return;
+        var check = InputValidator.ValidateDateRange(StartDate, EndDate);
+        DateRangeError = check.ErrorMessage;
+        if (_isInitializing || !check.IsValid) return;
         _currentOffset = 0;
         _ = RefreshGridAsync();
     }
@@ -171,7 +173,9 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     partial void OnEndDateChanged(DateTimeOffset? value)
     {
         NotifyFilterStateChanged();
-        if (_isInitializing) return;
+        var check = InputValidator.ValidateDateRange(StartDate, EndDate);
+        DateRangeError = check.ErrorMessage;
+        if (_isInitializing || !check.IsValid) return;
         _currentOffset = 0;
         _ = RefreshGridAsync();
     }
@@ -194,7 +198,9 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     partial void OnSearchTextChanged(string value)
     {
         NotifyFilterStateChanged();
-        if (_isInitializing) return;
+        var check = InputValidator.ValidateSearchQuery(value);
+        SearchError = check.ErrorMessage;
+        if (_isInitializing || !check.IsValid) return;
 
         // Debounce live search by 300ms to avoid firing a SQLite query on every keystroke
         _searchDebounceCts?.Cancel();
@@ -298,6 +304,37 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private string _bulkPayee = string.Empty;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBulkTagError))]
+    private string? _bulkTagError;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBulkPayeeError))]
+    private string? _bulkPayeeError;
+
+    public bool HasBulkTagError => !string.IsNullOrEmpty(BulkTagError);
+    public bool HasBulkPayeeError => !string.IsNullOrEmpty(BulkPayeeError);
+    public bool CanApplyBulkChanges =>
+        HasSelectedTransactions &&
+        !HasBulkTagError &&
+        !HasBulkPayeeError &&
+        (!string.IsNullOrWhiteSpace(BulkTag) || !string.IsNullOrWhiteSpace(BulkPayee));
+
+    partial void OnBulkTagChanged(string value) => ValidateBulkInputs();
+    partial void OnBulkPayeeChanged(string value) => ValidateBulkInputs();
+
+    private bool ValidateBulkInputs()
+    {
+        var tagResult = InputValidator.ValidateTaxonomyName(BulkTag, "Tag", isRequired: false);
+        var payeeResult = InputValidator.ValidateTaxonomyName(BulkPayee, "Payee", isRequired: false);
+
+        BulkTagError = tagResult.ErrorMessage;
+        BulkPayeeError = payeeResult.ErrorMessage;
+        OnPropertyChanged(nameof(CanApplyBulkChanges));
+
+        return tagResult.IsValid && payeeResult.IsValid;
+    }
+
     partial void OnIsAllSelectedChanged(bool value)
     {
         if (_isUpdatingSelection) return;
@@ -316,6 +353,18 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
             _isUpdatingSelection = false;
         }
     }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDateRangeError))]
+    private string? _dateRangeError;
+
+    public bool HasDateRangeError => !string.IsNullOrEmpty(DateRangeError);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSearchError))]
+    private string? _searchError;
+
+    public bool HasSearchError => !string.IsNullOrEmpty(SearchError);
 
     // =============================================================================
     // 5. ZONE 3 (BOTTOM): PAGINATION PROPERTIES
@@ -358,11 +407,8 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     private DateTimeOffset? _editDate = DateTimeOffset.Now;
 
-    [ObservableProperty]
-    private decimal _editDebit = 0m;
-
-    [ObservableProperty]
-    private decimal _editCredit = 0m;
+    [ObservableProperty] private string _editDebitText = "0.00";
+    [ObservableProperty] private string _editCreditText = "0.00";
 
     [ObservableProperty]
     private string _editPayee = string.Empty;
@@ -388,6 +434,122 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private decimal _splitRemainingAmount = 0m;
     [ObservableProperty] private bool _canCommitSplit = false;
     [ObservableProperty] private string _splitStatusColor = "#9CA3AF";
+
+    // Inline Edit Panel Validation Errors
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditDateError))] private string? _editDateError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditDebitError))] private string? _editDebitError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditCreditError))] private string? _editCreditError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditAmountPairError))] private string? _editAmountPairError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditPayeeError))] private string? _editPayeeError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditTagError))] private string? _editTagError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasEditMemoError))] private string? _editMemoError;
+    [ObservableProperty] private bool _canStageUpdates = false;
+
+    public bool CanEditCoreFields =>
+        SelectedTransaction != null && !SelectedTransaction.IsSplitParent && !SelectedTransaction.IsSplitChild;
+
+    public bool ShowSplitAmountLockNotice =>
+        SelectedTransaction != null && (SelectedTransaction.IsSplitParent || SelectedTransaction.IsSplitChild);
+
+    public bool CanShowSplitExpander =>
+        SelectedTransaction != null &&
+        !SelectedTransaction.IsSplitParent &&
+        !SelectedTransaction.IsSplitChild &&
+        !SelectedTransaction.IsTransfer;
+
+    public bool CanRevertSplit =>
+        SelectedTransaction != null && (SelectedTransaction.IsSplitParent || SelectedTransaction.IsSplitChild);
+
+    public bool IsSplitMode => SplitTransactions.Count > 0;
+
+    public bool CanExecutePrimaryPanelAction => IsSplitMode ? CanCommitSplit : CanStageUpdates;
+
+    partial void OnSelectedTransactionChanged(TransactionRowViewModel? value)
+    {
+        OnPropertyChanged(nameof(CanEditCoreFields));
+        OnPropertyChanged(nameof(ShowSplitAmountLockNotice));
+        OnPropertyChanged(nameof(CanShowSplitExpander));
+        OnPropertyChanged(nameof(CanRevertSplit));
+        OnPropertyChanged(nameof(IsSplitMode));
+        OnPropertyChanged(nameof(CanExecutePrimaryPanelAction));
+    }
+
+    public bool HasEditDateError => !string.IsNullOrEmpty(EditDateError);
+    public bool HasEditDebitError => !string.IsNullOrEmpty(EditDebitError);
+    public bool HasEditCreditError => !string.IsNullOrEmpty(EditCreditError);
+    public bool HasEditAmountPairError => !string.IsNullOrEmpty(EditAmountPairError);
+    public bool HasEditPayeeError => !string.IsNullOrEmpty(EditPayeeError);
+    public bool HasEditTagError => !string.IsNullOrEmpty(EditTagError);
+    public bool HasEditMemoError => !string.IsNullOrEmpty(EditMemoError);
+
+    partial void OnEditDateChanged(DateTimeOffset? value) => ValidateEditForm();
+    partial void OnEditDebitTextChanged(string value) => ValidateEditForm();
+    partial void OnEditCreditTextChanged(string value) => ValidateEditForm();
+    partial void OnEditPayeeChanged(string value) => ValidateEditForm();
+    partial void OnEditTagChanged(string value) => ValidateEditForm();
+    partial void OnEditMemoChanged(string value) => ValidateEditForm();
+
+    /// <summary>
+    /// Runs full Number, Date, and String validation on the Slide-In Edit Panel.
+    /// </summary>
+    private bool ValidateEditForm()
+    {
+        if (SelectedTransaction == null)
+        {
+            CanStageUpdates = false;
+            return false;
+        }
+
+        var dateRes = InputValidator.ValidateDate(EditDate, "Date", isRequired: true, maxDate: DateTimeOffset.Now.AddDays(1));
+        var debitRes = InputValidator.ValidateDecimal(EditDebitText, "Debit", isRequired: false, min: 0m, maxDecimalPlaces: 2);
+        var creditRes = InputValidator.ValidateDecimal(EditCreditText, "Credit", isRequired: false, min: 0m, maxDecimalPlaces: 2);
+        var payeeRes = InputValidator.ValidateTaxonomyName(EditPayee, "Payee", isRequired: false);
+        var tagRes = InputValidator.ValidateTaxonomyName(EditTag, "Tag", isRequired: false);
+        var memoRes = InputValidator.ValidateText(EditMemo, "Memo", isRequired: false, maxLength: 300, allowNewlines: true);
+
+        EditDateError = dateRes.ErrorMessage;
+        EditDebitError = debitRes.ErrorMessage;
+        EditCreditError = creditRes.ErrorMessage;
+        EditPayeeError = payeeRes.ErrorMessage;
+        EditTagError = tagRes.ErrorMessage;
+        EditMemoError = memoRes.ErrorMessage;
+
+        if (debitRes.IsValid && creditRes.IsValid)
+        {
+            var pairRes = InputValidator.ValidateDebitCreditPair(debitRes.Value, creditRes.Value, requireNonZero: true);
+            if (!pairRes.IsValid)
+            {
+                EditAmountPairError = pairRes.ErrorMessage;
+            }
+            else if ((SelectedTransaction.IsSplitParent || SelectedTransaction.IsSplitChild) &&
+                     (debitRes.Value != SelectedTransaction.Debit ||
+                      creditRes.Value != SelectedTransaction.Credit ||
+                      (EditDate.HasValue && EditDate.Value.Date != SelectedTransaction.Date.Date)))
+            {
+                EditAmountPairError = "Date and amounts are locked on split transactions. Stage a Revert Split to re-allocate.";
+            }
+            else
+            {
+                EditAmountPairError = null;
+            }
+        }
+        else
+        {
+            EditAmountPairError = null;
+        }
+
+        CanStageUpdates = dateRes.IsValid &&
+                          debitRes.IsValid &&
+                          creditRes.IsValid &&
+                          !HasEditAmountPairError &&
+                          payeeRes.IsValid &&
+                          tagRes.IsValid &&
+                          memoRes.IsValid;
+
+        OnPropertyChanged(nameof(CanExecutePrimaryPanelAction));
+
+        return CanStageUpdates;
+    }
 
     // =============================================================================
     // 7. ZONE 4: STAGING REVIEW MODAL CONTROL
@@ -748,6 +910,8 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
             SelectedGroupBy = "None";
             SelectedSortBy = "Date";
             IsSortDescending = true;
+            DateRangeError = null;
+            SearchError = null;
             _currentOffset = 0;
         }
         finally
@@ -789,13 +953,15 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
 
         SelectedTransaction = transaction;
         EditDate = new DateTimeOffset(transaction.Date);
-        EditDebit = transaction.Debit;
-        EditCredit = transaction.Credit;
+        EditDebitText = transaction.Debit.ToString("0.00");
+        EditCreditText = transaction.Credit.ToString("0.00");
         EditPayee = transaction.PayeeName ?? string.Empty;
         EditTag = transaction.TagName ?? string.Empty;
         EditMemo = transaction.Memo ?? string.Empty;
         RawAmountText = transaction.RawAmountText ?? string.Empty;
         IsPanelVisible = true;
+
+        ValidateEditForm();
 
         RecalculateSplitSummary();
     }
@@ -804,48 +970,30 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     private async Task StageUpdatesAsync()
     {
         if (SelectedTransaction == null) return;
-
-        if (EditDebit < 0 || EditCredit < 0)
+        if (!ValidateEditForm())
         {
-            Broker.Send(new ToastNotificationMessage("Debit and Credit amounts cannot be negative.", NotificationType.Warning));
+            Broker.Send(new ToastNotificationMessage("Fix the highlighted validation errors before staging.", NotificationType.Warning));
             return;
         }
 
-        if (EditDebit > 0 && EditCredit > 0)
-        {
-            Broker.Send(new ToastNotificationMessage("A transaction cannot have both a positive Debit and a positive Credit.", NotificationType.Warning));
-            return;
-        }
-
-        if (SelectedTransaction.IsSplitParent &&
-            (EditDebit != SelectedTransaction.Debit || EditCredit != SelectedTransaction.Credit))
-        {
-            Broker.Send(new ToastNotificationMessage("Cannot change amounts on a Split Parent. Stage a Revert Split first.", NotificationType.Warning));
-            return;
-        }
+        decimal parsedDebit = InputValidator.ValidateDecimal(EditDebitText, "Debit", isRequired: false).Value;
+        decimal parsedCredit = InputValidator.ValidateDecimal(EditCreditText, "Credit", isRequired: false).Value;
+        string sanitizedPayee = InputValidator.ValidateTaxonomyName(EditPayee, "Payee", isRequired: false).Value;
+        string sanitizedTag = InputValidator.ValidateTaxonomyName(EditTag, "Tag", isRequired: false).Value;
+        string sanitizedMemo = InputValidator.ValidateText(EditMemo, "Memo", isRequired: false, maxLength: 300, allowNewlines: true).Value;
 
         decimal originalDebit = SelectedTransaction.Debit;
         decimal originalCredit = SelectedTransaction.Credit;
 
-        SelectedTransaction.Date = EditDate?.DateTime ?? SelectedTransaction.Date;
-        SelectedTransaction.Debit = EditDebit;
-        SelectedTransaction.Credit = EditCredit;
-        SelectedTransaction.PayeeName = string.IsNullOrWhiteSpace(EditPayee) ? null : EditPayee.Trim();
-        SelectedTransaction.TagName = string.IsNullOrWhiteSpace(EditTag) ? null : EditTag.Trim();
-        SelectedTransaction.Memo = string.IsNullOrWhiteSpace(EditMemo) ? null : EditMemo.Trim();
-
-        // Clear resolved taxonomy flags
-        if (!string.IsNullOrWhiteSpace(SelectedTransaction.PayeeName) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.MissingPayee))
-        {
-            SelectedTransaction.ReviewStatus &= ~ReviewFlags.MissingPayee;
-        }
-        if (!string.IsNullOrWhiteSpace(SelectedTransaction.TagName) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.MissingTag))
-        {
-            SelectedTransaction.ReviewStatus &= ~ReviewFlags.MissingTag;
-        }
+        SelectedTransaction.Date = EditDate!.Value.DateTime;
+        SelectedTransaction.Debit = parsedDebit;
+        SelectedTransaction.Credit = parsedCredit;
+        SelectedTransaction.PayeeName = string.IsNullOrEmpty(sanitizedPayee) ? null : sanitizedPayee;
+        SelectedTransaction.TagName = string.IsNullOrEmpty(sanitizedTag) ? null : sanitizedTag;
+        SelectedTransaction.Memo = string.IsNullOrEmpty(sanitizedMemo) ? null : sanitizedMemo;
 
         // Clear all resolved triage flags
-        if ((EditDebit > 0 || EditCredit > 0) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.InvalidAmount))
+        if ((parsedDebit > 0 || parsedCredit > 0) && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.InvalidAmount))
             SelectedTransaction.ReviewStatus &= ~ReviewFlags.InvalidAmount;
 
         if (EditDate.HasValue && SelectedTransaction.ReviewStatus.HasFlag(ReviewFlags.InvalidDate))
@@ -875,6 +1023,19 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
         SelectedTransaction = null;
     }
 
+    /// <summary>
+    /// Unified primary action for the Slide-In Edit Panel footer.
+    /// Stages a Split when split lines are present; otherwise stages standard field updates.
+    /// </summary>
+    [RelayCommand]
+    private async Task StagePanelActionAsync()
+    {
+        if (IsSplitMode)
+            await CommitSplitAsync();
+        else
+            await StageUpdatesAsync();
+    }
+
     // =============================================================================
     // 11. COMMANDS: BULK ACTIONS & TRANSFER LINKING
     // =============================================================================
@@ -897,6 +1058,7 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     {
         var selectedRows = _rawTransactions.Where(t => t.IsSelected).ToList();
         if (!selectedRows.Any()) return;
+        if (!ValidateBulkInputs()) return;
 
         bool hasTag = !string.IsNullOrWhiteSpace(BulkTag);
         bool hasPayee = !string.IsNullOrWhiteSpace(BulkPayee);
@@ -1046,6 +1208,8 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
             SplitPayee = string.Empty
         };
 
+        line.Validate();
+
         line.PropertyChanged += OnSplitLinePropertyChanged;
         SplitTransactions.Add(line);
         RecalculateSplitSummary();
@@ -1095,8 +1259,16 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        if (SplitTransactions.Any(s => !s.Validate()))
+        {
+            Broker.Send(new ToastNotificationMessage("Fix validation errors in split lines before staging.", NotificationType.Warning));
+            return;
+        }
+
         decimal targetTotal = SelectedTransaction.Debit > 0 ? SelectedTransaction.Debit : SelectedTransaction.Credit;
         decimal currentSplitTotal = 0m;
+
+        var splitPreviews = new List<StagedSplitChildPreview>();
         var childTransactions = new List<Transaction>();
 
         foreach (var split in SplitTransactions)
@@ -1148,6 +1320,15 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
                     ReviewStatus = childFlags,
                     RawAmountText = SelectedTransaction.Debit > 0 ? $"Dr: {amount:N2}" : $"Cr: {amount:N2}"
                 });
+
+                splitPreviews.Add(new StagedSplitChildPreview
+                {
+                    LineNumber = splitPreviews.Count + 1,
+                    PayeeDisplay = string.IsNullOrWhiteSpace(split.SplitPayee) ? "—" : split.SplitPayee.Trim(),
+                    TagDisplay = string.IsNullOrWhiteSpace(split.SplitTag) ? "—" : split.SplitTag.Trim(),
+                    Debit = SelectedTransaction.Debit > 0 ? amount : 0m,
+                    Credit = SelectedTransaction.Credit > 0 ? amount : 0m
+                });
             }
         }
 
@@ -1162,10 +1343,18 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
         if (difference != 0 && Math.Abs(difference) <= 0.05m)
         {
             var lastChild = childTransactions.Last();
+            var lastPreview = splitPreviews.Last();
+
             if (SelectedTransaction.Debit > 0)
+            {
                 lastChild.Debit += difference;
+                lastPreview.Debit = lastChild.Debit;
+            }
             else
+            {
                 lastChild.Credit += difference;
+                lastPreview.Credit = lastChild.Credit;
+            }
 
             lastChild.RawAmountText = SelectedTransaction.Debit > 0
                 ? $"Dr: {lastChild.Debit:N2}"
@@ -1195,7 +1384,8 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
             CorrectedCredit = SelectedTransaction.Credit,
             OperationType = StagedOperationType.Split,
             ActionSummary = $"Split into {childTransactions.Count} lines",
-            SplitChildren = childTransactions
+            SplitChildren = childTransactions,
+            SplitPreviewLines = splitPreviews
         });
 
         SelectedTransaction.IsStaged = true;
@@ -1211,7 +1401,10 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
     [RelayCommand]
     private async Task RevertSplitAsync()
     {
-        if (SelectedTransaction == null || !SelectedTransaction.IsSplitParent) return;
+        if (SelectedTransaction == null || !CanRevertSplit) return;
+
+        int targetParentId = SelectedTransaction.ParentTransactionId ?? SelectedTransaction.Id;
+        var parentRow = _rawTransactions.FirstOrDefault(r => r.Id == targetParentId) ?? SelectedTransaction;
 
         RemoveExistingStagedOperations(SelectedTransaction.Id);
 
@@ -1230,6 +1423,7 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
             ActionSummary = "Revert Split"
         });
 
+        parentRow.IsStaged = true;
         SelectedTransaction.IsStaged = true;
 
         ClearSplitLines();
@@ -1422,7 +1616,9 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
 
     private void OnSplitLinePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(SplitLineViewModel.SplitAmount))
+        if (e.PropertyName is nameof(SplitLineViewModel.SplitAmount)
+            or nameof(SplitLineViewModel.SplitTag)
+            or nameof(SplitLineViewModel.SplitPayee))
         {
             RecalculateSplitSummary();
         }
@@ -1445,24 +1641,32 @@ public partial class TransactionReviewViewModel : ViewModelBase, IDisposable
 
         decimal allocated = 0m;
         int validLines = 0;
+        bool allLinesValid = true;
 
         foreach (var line in SplitTransactions)
         {
-            if (decimal.TryParse(line.SplitAmount, out decimal amt) && amt > 0)
+            if (line.IsValid)
             {
-                allocated += amt;
+                allocated += line.ParsedAmount;
                 validLines++;
+            }
+            else
+            {
+                allLinesValid = false;
             }
         }
 
         SplitAllocatedAmount = allocated;
         SplitRemainingAmount = SplitTargetAmount - allocated;
-        CanCommitSplit = validLines >= 2 && Math.Abs(SplitRemainingAmount) <= 0.05m;
+        CanCommitSplit = allLinesValid && validLines >= 2 && Math.Abs(SplitRemainingAmount) <= 0.05m;
 
         SplitStatusColor = CanCommitSplit
             ? "#22C55E"                                       // Green: Balanced and ready
             : (SplitRemainingAmount < -0.05m ? "#EF4444"      // Red: Over-allocated
                                              : "#F59E0B");    // Amber: Remaining amount to allocate
+
+        OnPropertyChanged(nameof(IsSplitMode));
+        OnPropertyChanged(nameof(CanExecutePrimaryPanelAction));
     }
 
     /// <summary>
@@ -1545,7 +1749,12 @@ public partial class TransactionRowViewModel : ObservableObject
     [ObservableProperty] private string? _rawAmountText;
     [ObservableProperty] private decimal _runningBalance;
     [ObservableProperty] private string? _memo;
-    [ObservableProperty] private int? _parentTransactionId;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSplitChild))]
+    private int? _parentTransactionId;
+
+    public bool IsSplitChild => ParentTransactionId.HasValue;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsTransfer))]
@@ -1644,22 +1853,53 @@ public partial class TransactionRowViewModel : ObservableObject
 /// <summary>
 /// Represents a single split allocation line inside the Slide-In Edit Panel.
 /// </summary>
+
 public partial class SplitLineViewModel : ObservableObject
 {
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(LineHeader))]
     private int _lineNumber = 1;
 
-    [ObservableProperty]
-    private string _splitAmount = string.Empty;
+    [ObservableProperty] private string _splitAmount = string.Empty;
+    [ObservableProperty] private string _splitTag = string.Empty;
+    [ObservableProperty] private string _splitPayee = string.Empty;
 
-    [ObservableProperty]
-    private string _splitTag = string.Empty;
-
-    [ObservableProperty]
-    private string _splitPayee = string.Empty;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasAmountError))] private string? _amountError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasTagError))] private string? _tagError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasPayeeError))] private string? _payeeError;
 
     public string LineHeader => $"Split #{LineNumber}";
+    public bool HasAmountError => !string.IsNullOrEmpty(AmountError);
+    public bool HasTagError => !string.IsNullOrEmpty(TagError);
+    public bool HasPayeeError => !string.IsNullOrEmpty(PayeeError);
+    public bool IsValid => !HasAmountError && !HasTagError && !HasPayeeError;
+
+    public decimal ParsedAmount { get; private set; }
+
+    partial void OnSplitAmountChanged(string value) => Validate();
+    partial void OnSplitTagChanged(string value) => Validate();
+    partial void OnSplitPayeeChanged(string value) => Validate();
+
+    public bool Validate()
+    {
+        bool wasValid = IsValid;
+
+        var amountRes = InputValidator.ValidateDecimal(SplitAmount, "Split Amount", isRequired: true, min: 0m, maxDecimalPlaces: 2, allowZero: false);
+        var tagRes = InputValidator.ValidateTaxonomyName(SplitTag, "Tag", isRequired: false);
+        var payeeRes = InputValidator.ValidateTaxonomyName(SplitPayee, "Payee", isRequired: false);
+
+        ParsedAmount = amountRes.IsValid ? amountRes.Value : 0m;
+        AmountError = amountRes.ErrorMessage;
+        TagError = tagRes.ErrorMessage;
+        PayeeError = payeeRes.ErrorMessage;
+
+        if (wasValid != IsValid)
+        {
+            OnPropertyChanged(nameof(IsValid));
+        }
+
+        return IsValid;
+    }
 }
 
 public partial class MultiSelectFilterViewModel : ObservableObject
