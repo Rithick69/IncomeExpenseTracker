@@ -1,17 +1,17 @@
 using Dapper;
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Entities;
-using System.Threading;
 
 namespace IncomeExpenditureTracker.Services.Database;
 
 /// <summary>
 /// Responsible for establishing the baseline SQLite database schema,
-/// relational constraints, and initial domain seeding upon application startup.
+/// relational constraints, performance indexes, and initial domain seeding upon application startup.
 /// </summary>
 public class DatabaseInitializer : IDatabaseInitializer
 {
@@ -19,7 +19,6 @@ public class DatabaseInitializer : IDatabaseInitializer
     private readonly ISynonymService _synonymService;
     private readonly ILogger<DatabaseInitializer> _logger;
 
-    // Injected ILogger for structured observability alongside database and synonym services
     public DatabaseInitializer(
         IDatabaseService database,
         ISynonymService synonymService,
@@ -42,10 +41,9 @@ public class DatabaseInitializer : IDatabaseInitializer
             // -------------------------------------------------------------------------
             // ARCHITECTURAL GUARDRAIL: RESILIENT EXECUTION
             // -------------------------------------------------------------------------
-            // We route all DDL (CREATE TABLE / CREATE INDEX) through ExecuteWithRetryAsync.
-            // As noted in the architecture, this wrapper automatically fires:
-            // "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;" upon opening,
-            // guaranteeing WAL concurrency mode and relational constraints are active.
+            // Every database command goes through ExecuteWithRetryAsync, which automatically
+            // turns on WAL mode (allows reading & writing at the same time) and Foreign Keys
+            // (stops broken references between tables).
             // -------------------------------------------------------------------------
             await _database.ExecuteWithRetryAsync(async (connection, cancelToken) =>
             {
@@ -60,11 +58,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                 ------------------------------------------------------------
                 -- CATEGORIES
                 ------------------------------------------------------------
-                -- Top level financial grouping.
-                -- Examples:
-                -- Income
-                -- Expense
-                -- Investment
+                -- Top-level spending/income folders (e.g., Income, Expense, Investment).
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS Categories (
@@ -76,16 +70,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                 ------------------------------------------------------------
                 -- SUBCATEGORIES
                 ------------------------------------------------------------
-                -- A category can have multiple subcategories.
-                --
-                -- Example:
-                -- Investment
-                -- → Equity
-                -- → Mutual Fund
-                -- → Insurance
-                -- Expense
-                -- → Food
-                -- → Travel
+                -- Sub-folders inside a Category (e.g., Expense -> Food, Travel).
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS SubCategories (
@@ -100,13 +85,8 @@ public class DatabaseInitializer : IDatabaseInitializer
                 ------------------------------------------------------------
                 -- TAGS
                 ------------------------------------------------------------
-                -- A tag represents a specific entity or label.
-                --
-                -- Example:
-                -- Swiggy
-                -- Zerodha
-                -- Groww
-                -- Salary
+                -- The primary label attached to a transaction (e.g., Swiggy, Salary).
+                -- 'Tag is King': Categories/SubCategories are optional folders; Tags do the real work.
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS Tags (
@@ -120,15 +100,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                 ------------------------------------------------------------
                 -- TAG RULES
                 ------------------------------------------------------------
-                -- Rules used by the tagging engine.
-                --
-                -- Each rule maps a keyword to a tag.
-                --
-                -- Example:
-                -- Keyword: ZERODHA
-                -- Tag: Zerodha
-                --
-                -- Priority allows more specific rules to override generic ones.
+                -- Keyword rules that teach the app how to auto-tag future statements.
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS TagRules (
@@ -141,17 +113,14 @@ public class DatabaseInitializer : IDatabaseInitializer
                     CONSTRAINT unique_tagRule UNIQUE(Keyword, TagId)
                 );
 
-                -- SQLite B-tree indexes to speed up self-learning queries and joins
-
+                -- Speeds up auto-tagging keyword lookups and rule cleanup when a Tag changes.
                 CREATE INDEX IF NOT EXISTS idx_tagrules_keyword ON TagRules(Keyword);
                 CREATE INDEX IF NOT EXISTS idx_tagrules_tagid ON TagRules(TagId);
-
 
                 ------------------------------------------------------------
                 -- ENTITIES
                 ------------------------------------------------------------
-                -- Stores entity metadata.
-                -- Allows grouping accounts by entity for dashboard analytics.
+                -- Financial institutions (e.g., Axis Bank, HDFC, Zerodha).
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS Entities (
@@ -164,51 +133,77 @@ public class DatabaseInitializer : IDatabaseInitializer
                 ------------------------------------------------------------
                 -- ACCOUNTS
                 ------------------------------------------------------------
-                -- Stores information about bank accounts or credit cards.
-                -- Used for dashboard grouping and analytics.
+                -- Individual bank accounts or credit cards belonging to an Entity.
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS Accounts (
-                Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                AccountNumber TEXT, -- Removed global UNIQUE
-                CardNumber TEXT,    -- Removed global UNIQUE
-                EntityId INTEGER,
-                EntityName TEXT,
-                AccountType TEXT,
-                Currency TEXT,
-                CreatedDate DATETIME DEFAULT (datetime('now')),
-                CreditLimit TEXT,
-                FOREIGN KEY(EntityId) REFERENCES Entities(Id),
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    AccountNumber TEXT,
+                    CardNumber TEXT,
+                    EntityId INTEGER,
+                    EntityName TEXT,
+                    AccountType TEXT,
+                    Currency TEXT,
+                    CreatedDate DATETIME DEFAULT (datetime('now')),
+                    CreditLimit TEXT,
+                    FOREIGN KEY(EntityId) REFERENCES Entities(Id),
 
-                -- 1. Prevents duplicate Account Numbers within the SAME bank
-                -- (SQLite natively allows multiple NULLs here if it's a Card-only account)
-                UNIQUE(EntityId, AccountNumber),
+                    -- Prevents duplicate Account/Card numbers inside the same bank,
+                    -- while still allowing card-only or account-only rows.
+                    UNIQUE(EntityId, AccountNumber),
+                    UNIQUE(EntityId, CardNumber),
 
-                -- 2. Prevents duplicate Card Numbers within the SAME bank
-                UNIQUE(EntityId, CardNumber),
-
-                -- 3. Physically enforces that at least ONE is provided (not null and not empty)
-                CHECK (
-                    (AccountNumber IS NOT NULL AND AccountNumber != '') OR
-                    (CardNumber IS NOT NULL AND CardNumber != '')
-                )
-            );
+                    -- Guarantees every account has at least an AccountNumber OR a CardNumber.
+                    CHECK (
+                        (AccountNumber IS NOT NULL AND AccountNumber != '') OR
+                        (CardNumber IS NOT NULL AND CardNumber != '')
+                    )
+                );
 
                 CREATE INDEX IF NOT EXISTS idx_accounts_entityid ON Accounts(EntityId);
 
                 ------------------------------------------------------------
+                -- PAYEES & PAYEE MAPPINGS
+                ------------------------------------------------------------
+                -- Declared BEFORE Transactions so the foreign key order is strictly top-down.
+                -- Payees store clean merchant/person names for tax (AIS) reporting.
+                -- PayeeMappings acts like a fast phonebook: raw cleaned text -> PayeeId.
+                ------------------------------------------------------------
+
+                CREATE TABLE IF NOT EXISTS Payees (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    Name TEXT NOT NULL UNIQUE,
+                    IsDefaultIncomeSource BOOLEAN NOT NULL DEFAULT 0,
+                    CreatedDate DATETIME DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS PayeeMappings (
+                    CleanedDescription TEXT PRIMARY KEY,
+                    PayeeId INTEGER NOT NULL,
+                    FOREIGN KEY(PayeeId) REFERENCES Payees(Id) ON DELETE CASCADE
+                );
+
+                ------------------------------------------------------------
+                -- IMPORT BATCHES
+                ------------------------------------------------------------
+                -- Declared BEFORE Transactions so foreign key references resolve top-down.
+                -- Tracks every uploaded statement file so an entire import can be undone cleanly.
+                ------------------------------------------------------------
+
+                CREATE TABLE IF NOT EXISTS ImportBatches (
+                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    FileName TEXT,
+                    Source TEXT,
+                    ImportDate DATETIME DEFAULT (datetime('now')),
+                    AccountId INTEGER,
+                    FOREIGN KEY(AccountId) REFERENCES Accounts(Id)
+                );
+
+                ------------------------------------------------------------
                 -- TRANSACTIONS
                 ------------------------------------------------------------
-                -- This table stores all imported bank and credit card
-                -- transactions.
-                --
-                -- Important fields:
-                --
-                -- Source → extracted counterparty (for readability)
-                -- Credit → money received
-                -- Debit → money spent
-                --
-                -- TagId links the transaction to its classification.
+                -- Core ledger table storing all imported bank/card rows, split children,
+                -- and transfer links.
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS Transactions (
@@ -226,7 +221,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                     CreatedDate DATETIME DEFAULT (datetime('now')),
                     ReviewStatus INTEGER DEFAULT 0,
                     RawAmountText TEXT NOT NULL,
-                    -- Phase 9 New Columns
+                    -- Phase 9 Columns
                     Memo TEXT,
                     ParentTransactionId INTEGER,
                     LinkedTransactionId INTEGER,
@@ -235,15 +230,71 @@ public class DatabaseInitializer : IDatabaseInitializer
                     FOREIGN KEY(TagId) REFERENCES Tags(Id) ON DELETE SET NULL,
                     FOREIGN KEY(PayeeId) REFERENCES Payees(Id) ON DELETE RESTRICT,
                     FOREIGN KEY(ImportBatchId) REFERENCES ImportBatches(Id) ON DELETE CASCADE,
+                    -- Deleting or reverting a Split Parent automatically deletes all its child rows.
                     FOREIGN KEY(ParentTransactionId) REFERENCES Transactions(Id) ON DELETE CASCADE,
+                    -- Deleting one side of a Transfer automatically clears the link on the other side.
                     FOREIGN KEY(LinkedTransactionId) REFERENCES Transactions(Id) ON DELETE SET NULL
                 );
 
-                CREATE INDEX IF NOT EXISTS idx_transactions_accountid ON Transactions(AccountId);
-                CREATE INDEX IF NOT EXISTS idx_transactions_source ON Transactions(Source);
+                ------------------------------------------------------------
+                -- TRANSACTION PERFORMANCE INDEXES (Phase 9.1 Optimization)
+                ------------------------------------------------------------
+                -- Think of indexes like the index at the back of a textbook:
+                -- instead of reading every single page (full table scan) to find matching rows,
+                -- SQLite jumps straight to the exact rows in milliseconds.
+                ------------------------------------------------------------
 
-                DROP VIEW IF EXISTS vw_TransactionBalances;
-                CREATE VIEW vw_TransactionBalances AS
+                -- 1. Account filtering & Selected Accounts balance totals.
+                CREATE INDEX IF NOT EXISTS idx_transactions_accountid
+                    ON Transactions(AccountId);
+
+                -- 2. Exact-match merchant lookups by sanitized Source.
+                CREATE INDEX IF NOT EXISTS idx_transactions_source
+                    ON Transactions(Source);
+
+                -- 3. Split-family lookups: makes loading split children, reverting splits,
+                --    and checking child rows during Tag/Payee/Search filters instant.
+                CREATE INDEX IF NOT EXISTS idx_transactions_parentid
+                    ON Transactions(ParentTransactionId);
+
+                -- 4. Default Ledger pagination: keeps top-level rows (ParentTransactionId IS NULL)
+                --    already sorted newest-first so SQLite doesn't have to re-sort the whole table
+                --    every time you open the ledger or turn a page.
+                CREATE INDEX IF NOT EXISTS idx_transactions_toplevel_date
+                    ON Transactions(ParentTransactionId, Date DESC, Id DESC);
+
+                -- 5. Import Batch filter & fast 'Revert Batch' deletion.
+                CREATE INDEX IF NOT EXISTS idx_transactions_importbatchid
+                    ON Transactions(ImportBatchId);
+
+                -- 6. Multi-select Tag & Payee filters (also speeds up Phase 9.2 Analytics & AIS reports).
+                CREATE INDEX IF NOT EXISTS idx_transactions_tagid
+                    ON Transactions(TagId);
+                CREATE INDEX IF NOT EXISTS idx_transactions_payeeid
+                    ON Transactions(PayeeId);
+
+                -- 7. Partial index for Linked Transfers: only indexes rows that ARE transfers,
+                --    keeping the index tiny on disk while making transfer unlinking instant.
+                CREATE INDEX IF NOT EXISTS idx_transactions_linkedid
+                    ON Transactions(LinkedTransactionId)
+                    WHERE LinkedTransactionId IS NOT NULL;
+
+                -- 8. Partial index for Retroactive Tag Sweeps: only indexes untagged, non-transfer,
+                --    non-split-parent rows so bulk sweeps don't scan already-categorized history.
+                CREATE INDEX IF NOT EXISTS idx_transactions_sweep_tag
+                    ON Transactions(Source)
+                    WHERE TagId IS NULL AND LinkedTransactionId IS NULL AND (ReviewStatus & 16) = 0;
+
+                ------------------------------------------------------------
+                -- RUNNING BALANCE VIEW
+                ------------------------------------------------------------
+                -- Uses CREATE VIEW IF NOT EXISTS (instead of DROP + CREATE) so the app
+                -- doesn't rewrite the database schema on every startup.
+                -- Excludes Split Parents ((ReviewStatus & 16) = 0) so split amounts
+                -- are never counted twice.
+                ------------------------------------------------------------
+
+                CREATE VIEW IF NOT EXISTS vw_TransactionBalances AS
                 SELECT
                     t.*,
                     SUM(CASE WHEN (t.ReviewStatus & 16) = 0 THEN (t.Credit - t.Debit) ELSE 0 END) OVER (
@@ -253,49 +304,10 @@ public class DatabaseInitializer : IDatabaseInitializer
                 FROM Transactions t;
 
                 ------------------------------------------------------------
-                -- PAYEES
-                ------------------------------------------------------------
-                -- Stores the user-facing merchant names.
-                -- Used for mapping transactions to a canonical name for reporting.
-                ------------------------------------------------------------
-                -- 1. The Payees Table (The core taxonomy entities)
-                CREATE TABLE IF NOT EXISTS Payees (
-                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    Name TEXT NOT NULL UNIQUE,
-                    IsDefaultIncomeSource BOOLEAN NOT NULL DEFAULT 0,
-                    CreatedDate DATETIME DEFAULT (datetime('now'))
-                );
-
-                -- 2. The Flat Mapping Table (For O(1) Zero-Lock lookups)
-                CREATE TABLE IF NOT EXISTS PayeeMappings (
-                    CleanedDescription TEXT PRIMARY KEY,
-                    PayeeId INTEGER NOT NULL,
-                    FOREIGN KEY(PayeeId) REFERENCES Payees(Id) ON DELETE CASCADE
-                );
-
-                ------------------------------------------------------------
-                -- IMPORT BATCHES
-                ------------------------------------------------------------
-                -- Tracks each imported statement file.
-                -- Allows grouping transactions by import.
-                ------------------------------------------------------------
-
-                CREATE TABLE IF NOT EXISTS ImportBatches (
-                    Id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    FileName TEXT,
-                    Source TEXT,
-                    ImportDate DATETIME DEFAULT (datetime('now')),
-                    AccountId INTEGER,
-                    FOREIGN KEY(AccountId) REFERENCES Accounts(Id)
-                );
-
-                ------------------------------------------------------------
                 -- SYNONYMS (HYBRID DOMAIN ISOLATION SCHEMA)
                 ------------------------------------------------------------
-                -- Used for automatic field detection when importing Excel.
-                -- Synonyms allow matching different bank column names.
-                -- Enforces compound uniqueness across FieldType, Synonym, and Category
-                -- to allow identical header strings to exist independently across domains.
+                -- Helps the Import Hub recognize different bank column names automatically.
+                -- Category ('TRANSACTION' vs 'METADATA') keeps table headers separate from account fields.
                 ------------------------------------------------------------
 
                 CREATE TABLE IF NOT EXISTS Synonyms (
@@ -312,6 +324,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                 await connection.ExecuteAsync(schemaDdl);
             }, CancellationToken.None);
 
+            // Seed the system fallback "Misc" tag (ID 999) used for safe re-parenting when a tag is deleted
             await _database.ExecuteWithRetryAsync(async (c, cancelToken) =>
             {
                 const string seedSql = @"
@@ -325,12 +338,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                 });
             }, CancellationToken.None);
 
-            // -------------------------------------------------------------------------
-            // DOMAIN ISOLATION PRE-SEEDING
-            // -------------------------------------------------------------------------
-            // Seed the default domain enum field types for both TRANSACTION and METADATA.
-            // SynonymService handles its own retry-protected writes internally.
-            // -------------------------------------------------------------------------
+            // Seed default domain enum field types for both TRANSACTION and METADATA
             var fieldTypeGroups = new[]
             {
                 (Category: "TRANSACTION", Fields: Enum.GetNames(typeof(TransactionColumnField)).Select(f => f.ToUpperInvariant())),
@@ -342,12 +350,7 @@ public class DatabaseInitializer : IDatabaseInitializer
                 await _synonymService.SeedDefaultFieldTypesAsync(group.Fields, group.Category);
             }
 
-            // -------------------------------------------------------------------------
-            // BASELINE SYNONYM SEEDING
-            // -------------------------------------------------------------------------
-            // Wrap initial default synonym seeding in the retry wrapper as well.
-            // Using INSERT OR IGNORE respects the compound unique constraint without failing.
-            // -------------------------------------------------------------------------
+            // Seed default bank statement header synonyms (INSERT OR IGNORE skips duplicates safely)
             await _database.ExecuteWithRetryAsync(async (connection, cancelToken) =>
             {
                 var seedSql = @"
@@ -411,12 +414,6 @@ public class DatabaseInitializer : IDatabaseInitializer
         }
         catch (Exception ex)
         {
-            // ------------------------------------------------------------
-            // CRITICAL DATABASE FAILURE
-            // ------------------------------------------------------------
-            // If schema initialization fails, the application cannot operate safely.
-            // Log as critical and rethrow to abort startup cleanly.
-            // ------------------------------------------------------------
             _logger.LogCritical(ex, "Critical database failure during schema initialization. The application cannot start safely.");
             throw;
         }

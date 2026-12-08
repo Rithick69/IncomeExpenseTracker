@@ -1,18 +1,17 @@
-using System.Data;
-using System.Threading.Tasks;
 using System.Collections.Generic;
-using IncomeExpenditureTracker.Models;
+using System.Data;
 using System.Threading;
+using System.Threading.Tasks;
+using IncomeExpenditureTracker.Models;
 
 namespace IncomeExpenditureTracker.Services.Entities;
 
 // ------------------------------------------------------------
 // ITransactionService
 // ------------------------------------------------------------
-// Interface for TransactionService to define the contract for database operations related to transactions.
-// This allows for better separation of concerns and makes it easier to mock the service for testing.
+// Contract for all SQLite operations on the Transactions table.
+// Keeps database logic centralized and easily mockable in xUnit tests.
 // ------------------------------------------------------------
-
 public interface ITransactionService
 {
     Task InsertTransactionsAsync(
@@ -28,12 +27,12 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     // =========================================================================
-    // BATCH UPDATES & ORCHESTRATION SUPPORT
+    // BATCH UPDATES & QUERYING
     // =========================================================================
 
     /// <summary>
-    /// Executes a high-speed Dapper bulk update to apply UI corrections.
-    /// (Tags, Dates, Amounts, Entities). Clears the Review flag automatically.
+    /// Applies edited fields in bulk while enforcing split/transfer locks
+    /// and recalculating bitwise ReviewStatus flags on the backend.
     /// </summary>
     Task UpdateTransactionsBulkAsync(
         IEnumerable<TransactionCorrectionDTO> corrections,
@@ -42,7 +41,7 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Re-parents all transactions associated with a deleted Tag to a fallback Tag.
+    /// Moves all transactions from a deleted Tag onto the fallback "Misc" Tag.
     /// </summary>
     Task ReassignTransactionsToFallbackTagAsync(
         int oldTagId,
@@ -52,9 +51,7 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Retrieves transactions based on optional filters: BatchId, AccountId, and SearchText.
-    /// Supports optional SQL limit and offset for UI grid pagination.
-    /// Executes via B-tree indexes for performance.
+    /// Fetches a single paginated slice of top-level transactions matching the UI filters.
     /// </summary>
     Task<List<Transaction>> GetFilteredTransactionsAsync(
         TransactionFilterArgs args,
@@ -63,8 +60,7 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Retrieves the count of transactions based on optional filters: BatchId, AccountId, and SearchText.
-    /// Executes via B-tree indexes for performance.
+    /// Counts total top-level transactions matching the UI filters (used for pagination).
     /// </summary>
     Task<int> GetFilteredTransactionCountAsync(
         TransactionFilterArgs args,
@@ -73,7 +69,8 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Executes a retroactive sweep to re-tag all transactions from a specific source to a new target tag. This is useful for bulk corrections when a payee or source mapping changes.
+    /// Retroactively applies a Tag to untagged, non-transfer, non-split-parent rows
+    /// sharing the exact same sanitized Source.
     /// </summary>
     Task ExecuteRetroactiveSweepAsync(
         string source,
@@ -83,13 +80,9 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     // =========================================================================
-    // PHASE 9: SPLITS & TRANSFERS
+    // PHASE 9: SPLITS, TRANSFERS & BALANCES
     // =========================================================================
 
-    /// <summary>
-    /// Splits a single transaction into multiple child transactions atomically.
-    /// Enforces strict math guardrails.
-    /// </summary>
     Task SplitTransactionAsync(
         int originalId,
         List<Transaction> children,
@@ -97,10 +90,12 @@ public interface ITransactionService
         IDbTransaction? tx = null,
         CancellationToken ct = default);
 
-    /// <summary>
-    /// Links a Debit transaction to a Credit transaction to form a transfer,
-    /// applying a fallback Transfer tag and mapping their LinkedTransactionId.
-    /// </summary>
+    Task RevertSplitAsync(
+        int parentTransactionId,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
+        CancellationToken ct = default);
+
     Task LinkTransferAsync(
         int debitTransactionId,
         int creditTransactionId,
@@ -110,18 +105,19 @@ public interface ITransactionService
         CancellationToken ct = default);
 
     /// <summary>
-    /// Deletes all child splits and restores the parent transaction to its original state.
+    /// Breaks the bidirectional transfer link on both legs so they can be edited or re-tagged.
     /// </summary>
-    Task RevertSplitAsync(int parentTransactionId, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
-
-    Task<decimal> GetTotalGlobalBalanceAsync(
+    Task UnlinkTransferAsync(
+        int transactionId,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
         CancellationToken ct = default);
+
+    Task<decimal> GetTotalGlobalBalanceAsync(CancellationToken ct = default);
 
     Task<decimal> GetAccountsBalanceSumAsync(
         IReadOnlyList<int> accountIds,
         CancellationToken ct = default);
-
-    Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default);
 
     Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(
         IReadOnlyList<int> parentIds,

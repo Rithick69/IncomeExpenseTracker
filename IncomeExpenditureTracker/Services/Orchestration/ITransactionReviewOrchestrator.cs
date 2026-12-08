@@ -32,16 +32,20 @@ public interface ITransactionReviewOrchestrator
     /// </summary>
     Task SplitTransactionAsync(int originalId, List<Transaction> children, CancellationToken ct = default);
 
+    Task RevertSplitAsync(int parentId, CancellationToken ct = default);
+
     /// <summary>
     /// Links two selected transactions (one debit, one credit) together as a Transfer.
     /// </summary>
     Task LinkTransferAsync(int debitTransactionId, int creditTransactionId, int systemTransferTagId, CancellationToken ct = default);
 
-    Task RevertSplitAsync(int parentId, CancellationToken ct = default);
+    Task UnlinkTransferAsync(int transactionId, CancellationToken ct = default);
 
     Task<decimal> GetTotalGlobalBalanceAsync(CancellationToken ct = default);
 
     Task<decimal> GetAccountsBalanceSumAsync(IReadOnlyList<int> accountIds, CancellationToken ct = default);
 
     Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default);
+
+    Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(IReadOnlyList<int> parentIds, CancellationToken ct = default);
 }

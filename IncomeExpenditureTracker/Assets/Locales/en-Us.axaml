@@ -463,6 +463,17 @@
     <system:String x:Key="Locale_Ledger_Split_Remove_Button">Remove split line</system:String>
     <system:String x:Key="Locale_Ledger_AddSplitLine_Button">+ Add Split Line</system:String>
 
+    <!-- Phase 9.1: Dedicated Split Expander Column & 2-Tab Edit Panel -->
+    <system:String x:Key="Locale_Ledger_Grid_SplitsHeader_Tooltip">Expand or collapse split rows</system:String>
+    <system:String x:Key="Locale_Ledger_Panel_DetailsTab_Header">Details</system:String>
+    <system:String x:Key="Locale_Ledger_Panel_SplitTab_Header">Split</system:String>
+    <system:String x:Key="Locale_Ledger_Panel_TransferFieldsLocked_Note">Debit, Credit, and Tag are locked on linked transfers. Stage an Unlink Transfer below to modify them.</system:String>
+    <system:String x:Key="Locale_Ledger_Panel_StageUnlinkTransfer_Button">Stage Unlink Transfer</system:String>
+
+    <system:String x:Key="Locale_Ledger_SplitParent_ToggleTooltip">Expand or collapse split transactions</system:String>
+    <system:String x:Key="Locale_Ledger_SplitChild_Label">↳ Split Allocation</system:String>
+    <system:String x:Key="Locale_Ledger_SplitChild_EditTooltip">Edit split tag, payee, or memo</system:String>
+
     <!-- Bulk Actions Bar -->
     <system:String x:Key="Locale_Ledger_BulkTag_Label">Bulk Tag</system:String>
     <system:String x:Key="Locale_Ledger_BulkTag_Placeholder">Select tag...</system:String>

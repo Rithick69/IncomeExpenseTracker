@@ -1,0 +1,162 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:IncomeExpenditureTracker.UI.TransactionReview"
+             mc:Ignorable="d"
+             x:Class="IncomeExpenditureTracker.UI.TransactionReview.BulkActionsModalView"
+             x:DataType="vm:BulkActionsViewModel">
+
+    <!-- ZONE 4A: Floating Bulk Actions Modal (Z-Index 100 hosted by parent) -->
+    <Grid Background="{DynamicResource LightScrimBrush}"
+        PointerPressed="OnBackdropPointerPressed"
+        IsVisible="{Binding IsBulkActionsModalVisible}">
+
+        <Border Classes="Card"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Width="520"
+                Margin="24"
+                Padding="0">
+            <StackPanel>
+
+                <!-- Modal Header -->
+                <Border Background="{DynamicResource BackgroundSecondary}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
+                        BorderThickness="0,0,0,1"
+                        CornerRadius="8,8,0,0"
+                        Padding="24,16">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_Ledger_BulkModal_Title}"
+                                       Classes="H2"
+                                       VerticalAlignment="Center" />
+                            <Border Background="{DynamicResource AccentIndigo}"
+                                    CornerRadius="12"
+                                    Padding="10,3"
+                                    VerticalAlignment="Center">
+                                <TextBlock Text="{Binding SelectedCountText}"
+                                           Foreground="{DynamicResource TextOnAccent}"
+                                           FontSize="11"
+                                           FontWeight="SemiBold" />
+                            </Border>
+                        </StackPanel>
+
+                        <Button Grid.Column="1"
+                                Content="✕"
+                                Classes="GhostIcon"
+                                Command="{Binding CloseBulkActionsModalCommand}"
+                                FontSize="18" />
+                    </Grid>
+                </Border>
+
+                <!-- Modal Body -->
+                <StackPanel Spacing="16" Margin="24,20">
+
+                    <TextBlock Text="{DynamicResource Locale_Ledger_BulkModal_Description}"
+                               Foreground="{DynamicResource TextSecondary}"
+                               TextWrapping="Wrap"
+                               FontSize="13" />
+
+                    <!-- Inline Protected-Row Warning Banner (Explains skipped Split Parents, Transfers, or Critical rows) -->
+                    <Border Background="{DynamicResource BackgroundPrimary}"
+                            BorderBrush="{DynamicResource AccentWarning}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="12,10"
+                            IsVisible="{Binding HasConflictWarning}">
+                        <TextBlock Text="{Binding ConflictWarningText}"
+                                   Foreground="{DynamicResource AccentWarning}"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- Bulk Tag Input -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{DynamicResource Locale_Ledger_BulkTag_Label}"
+                                   Classes="FormLabel" />
+                        <AutoCompleteBox Text="{Binding BulkTag}"
+                                         ItemsSource="{Binding AvailableTags}"
+                                         Classes.Error="{Binding HasBulkTagError}"
+                                         FilterMode="Contains"
+                                         MinimumPrefixLength="0"
+                                         Watermark="{DynamicResource Locale_Ledger_BulkTag_Placeholder}"
+                                         HorizontalAlignment="Stretch" />
+                        <TextBlock Text="{Binding BulkTagError}"
+                                   Classes="ErrorText"
+                                   IsVisible="{Binding HasBulkTagError}" />
+                    </StackPanel>
+
+                    <!-- Bulk Payee Input -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{DynamicResource Locale_Ledger_BulkPayee_Label}"
+                                   Classes="FormLabel" />
+                        <AutoCompleteBox Text="{Binding BulkPayee}"
+                                         ItemsSource="{Binding AvailablePayees}"
+                                         Classes.Error="{Binding HasBulkPayeeError}"
+                                         FilterMode="Contains"
+                                         MinimumPrefixLength="0"
+                                         Watermark="{DynamicResource Locale_Ledger_BulkPayee_Placeholder}"
+                                         HorizontalAlignment="Stretch" />
+                        <TextBlock Text="{Binding BulkPayeeError}"
+                                   Classes="ErrorText"
+                                   IsVisible="{Binding HasBulkPayeeError}" />
+                    </StackPanel>
+
+                    <!-- Transfer Linking Callout -->
+                    <Border Background="{DynamicResource BackgroundPrimary}"
+                            BorderBrush="{DynamicResource BorderSubtle}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="12,10">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                                <TextBlock Text="{DynamicResource Locale_Ledger_BulkModal_TransferTitle}"
+                                           FontWeight="SemiBold"
+                                           FontSize="13"
+                                           Foreground="{DynamicResource TextPrimary}" />
+                                <TextBlock Text="{DynamicResource Locale_Ledger_BulkModal_TransferSubtitle}"
+                                           FontSize="11"
+                                           Foreground="{DynamicResource TextSecondary}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <Button Grid.Column="1"
+                                    Content="{DynamicResource Locale_Ledger_LinkTransfer_Button}"
+                                    Classes="Secondary"
+                                    Command="{Binding LinkAsTransferCommand}"
+                                    IsEnabled="{Binding CanLinkTransfer}"
+                                    VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+
+                <!-- Modal Footer -->
+                <Border Background="{DynamicResource BackgroundSecondary}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
+                        BorderThickness="0,1,0,0"
+                        CornerRadius="0,0,8,8"
+                        Padding="24,14">
+                    <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                        <Button Grid.Column="0"
+                                Content="{DynamicResource Locale_Ledger_CancelSelection_Button}"
+                                Classes="Secondary"
+                                Command="{Binding CancelSelectionCommand}" />
+
+                        <Button Grid.Column="2"
+                                Content="{DynamicResource Locale_Ledger_Panel_Cancel_Button}"
+                                Classes="Secondary"
+                                Command="{Binding CloseBulkActionsModalCommand}"
+                                Margin="0,0,10,0" />
+
+                        <Button Grid.Column="3"
+                                Content="{DynamicResource Locale_Ledger_BulkApply_Button}"
+                                Classes="Primary"
+                                Command="{Binding ApplyBulkChangesCommand}"
+                                IsEnabled="{Binding CanApplyBulkChanges}" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

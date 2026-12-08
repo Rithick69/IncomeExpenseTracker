@@ -4,7 +4,9 @@ using System.Collections.Generic;
 namespace IncomeExpenditureTracker.Models;
 
 /// <summary>
-/// Flags for marking transactions that require review in the UI.
+/// Bitwise flags marking transactions that need review or hold special structural states.
+/// Because values are powers of 2 (1, 2, 4, 8, 16, 32), multiple flags can stack on one row
+/// (e.g., InvalidAmount (1) + MissingTag (8) = 9).
 /// </summary>
 [Flags]
 public enum ReviewFlags
@@ -19,24 +21,31 @@ public enum ReviewFlags
 }
 
 /// <summary>
-/// A memory-efficient struct for executing batch corrections from the UI Grid.
+/// Payload sent from the UI to update a single transaction row inside a batch commit.
 /// </summary>
 public record TransactionCorrectionDTO
 {
     public int TransactionId { get; init; }
-    public string Source { get; init; } = string.Empty; // The CleanedDescription exact-match key
-    public string RawDescription { get; init; } = string.Empty; // Used for Tag Engine learning
+    public string Source { get; init; } = string.Empty;         // Cleaned merchant key used for retroactive sweeps
+    public string RawDescription { get; init; } = string.Empty; // Original bank text used for Tag Engine learning
     public DateTime Date { get; init; }
     public decimal Debit { get; init; }
     public decimal Credit { get; init; }
     public int? PayeeId { get; init; }
     public int? TargetTagId { get; init; }
-
     public string Memo { get; init; } = string.Empty;
-    public ReviewFlags ReviewStatus { get; init; } // Bound directly to pass down user UI flag clears
+    public ReviewFlags ReviewStatus { get; init; }              // Recalculated authoritatively on the backend
+
+    /// <summary>
+    /// True when this edit targets a child row of a split transaction.
+    /// Tells the orchestrator NOT to sweep this row's Tag/Payee across other rows from the same merchant
+    /// and NOT to train the AI tagger on a single split allocation.
+    /// </summary>
+    public bool IsSplitChild { get; init; }
 }
+
 /// <summary>
-/// A memory-efficient struct for paginated and filtered UI queries.
+/// Lightweight value type (struct) carrying filter, sort, and pagination settings to SQLite.
 /// </summary>
 public readonly record struct TransactionFilterArgs(
     IReadOnlyList<int>? BatchIds = null,
@@ -56,7 +65,7 @@ public readonly record struct TransactionFilterArgs(
 );
 
 /// <summary>
-/// A generic envelope for paginated results returning to the UI.
+/// Envelope returning one page of rows alongside the total matching row count.
 /// </summary>
 public class PagedResult<T>
 {

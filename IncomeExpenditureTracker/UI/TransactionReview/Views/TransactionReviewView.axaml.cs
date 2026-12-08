@@ -1,44 +1,74 @@
 using System;
-using System.Linq;
 using System.Collections.Generic;
+using System.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
-using Avalonia.Input;
-using IncomeExpenditureTracker.UI.TransactionReview;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.TransactionReview;
 
 /// <summary>
 /// Code-behind for TransactionReviewView.
-/// Handles UI events and delegates business logic to the ViewModel.
+/// Handles column layout persistence, Scroll-to-Top tracking, and UI input guards.
 /// </summary>
 public partial class TransactionReviewView : UserControl
 {
+    private ScrollBar? _verticalScrollBar;
+    private bool _isRestoringColumnOrder;
+    private const double ScrollToTopThreshold = 120.0;
+
     public TransactionReviewView()
     {
         InitializeComponent();
-        Loaded += OnViewLoaded;
     }
 
     public static readonly AttachedProperty<string?> ColumnKeyProperty =
-    AvaloniaProperty.RegisterAttached<TransactionReviewView, DataGridColumn, string?>("ColumnKey");
+        AvaloniaProperty.RegisterAttached<TransactionReviewView, DataGridColumn, string?>("ColumnKey");
 
     public static string? GetColumnKey(DataGridColumn column) => column.GetValue(ColumnKeyProperty);
     public static void SetColumnKey(DataGridColumn column, string? value) => column.SetValue(ColumnKeyProperty, value);
 
-    private bool _isRestoringColumnOrder;
-
-    private void OnViewLoaded(object? sender, RoutedEventArgs e)
+    protected override void OnLoaded(RoutedEventArgs e)
     {
+        base.OnLoaded(e);
+        UiInputGuards.PreventUnfocusedComboBoxWheel(this);
         RestoreColumnDisplayOrder();
+        AttachVerticalScrollBar();
     }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        UiInputGuards.DetachUnfocusedComboBoxWheel(this);
+        DetachVerticalScrollBar();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    // =========================================================================
+    // COLUMN DISPLAY ORDER PERSISTENCE (WITH FIXED LEADING ACTION COLUMNS)
+    // =========================================================================
 
     private void OnColumnReordered(object? sender, DataGridColumnEventArgs e)
     {
         if (_isRestoringColumnOrder) return;
+
+        // Keep fixed leading action columns (Select, Edit, Split Expander) pinned on the left.
+        int fixedPrefixCount = LedgerDataGrid.Columns.Count(c => string.IsNullOrWhiteSpace(GetColumnKey(c)));
+        if (e.Column != null && !string.IsNullOrWhiteSpace(GetColumnKey(e.Column)) && e.Column.DisplayIndex < fixedPrefixCount)
+        {
+            _isRestoringColumnOrder = true;
+            try
+            {
+                e.Column.DisplayIndex = fixedPrefixCount;
+            }
+            finally
+            {
+                _isRestoringColumnOrder = false;
+            }
+        }
 
         var orderedKeys = LedgerDataGrid.Columns
             .OrderBy(c => c.DisplayIndex)
@@ -71,36 +101,49 @@ public partial class TransactionReviewView : UserControl
         if (savedOrder.Count == 0 || LedgerDataGrid.Columns.Count == 0)
             return;
 
+        // Unkeyed leading action columns (Select, Edit, Split Expander) stay pinned at 0..fixedColumns.Count-1.
+        var fixedColumns = new List<DataGridColumn>();
         var columnsByKey = new Dictionary<string, DataGridColumn>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var col in LedgerDataGrid.Columns)
         {
             var key = GetColumnKey(col);
-            if (!string.IsNullOrWhiteSpace(key))
+            if (string.IsNullOrWhiteSpace(key))
+                fixedColumns.Add(col);
+            else
                 columnsByKey[key] = col;
         }
 
-        var orderedColumns = new List<DataGridColumn>();
+        var orderedDataColumns = new List<DataGridColumn>();
         var placed = new HashSet<DataGridColumn>();
 
         foreach (var key in savedOrder)
         {
             if (columnsByKey.TryGetValue(key, out var col) && placed.Add(col))
-                orderedColumns.Add(col);
+                orderedDataColumns.Add(col);
         }
 
         foreach (var col in LedgerDataGrid.Columns)
         {
-            if (placed.Add(col))
-                orderedColumns.Add(col);
+            if (!string.IsNullOrWhiteSpace(GetColumnKey(col)) && placed.Add(col))
+                orderedDataColumns.Add(col);
         }
 
         _isRestoringColumnOrder = true;
         try
         {
-            for (int i = 0; i < orderedColumns.Count; i++)
+            for (int i = 0; i < fixedColumns.Count; i++)
             {
-                if (orderedColumns[i].DisplayIndex != i)
-                    orderedColumns[i].DisplayIndex = i;
+                if (fixedColumns[i].DisplayIndex != i)
+                    fixedColumns[i].DisplayIndex = i;
+            }
+
+            int offset = fixedColumns.Count;
+            for (int i = 0; i < orderedDataColumns.Count; i++)
+            {
+                int targetIndex = offset + i;
+                if (orderedDataColumns[i].DisplayIndex != targetIndex)
+                    orderedDataColumns[i].DisplayIndex = targetIndex;
             }
         }
         finally
@@ -126,22 +169,23 @@ public partial class TransactionReviewView : UserControl
         }
     }
 
-    /// <summary>
-    /// Handles double-click on a DataGrid row to open the slide-in panel.
-    /// Invokes the SelectTransactionCommand on the ViewModel.
-    /// </summary>
+    // =========================================================================
+    // ROW DOUBLE-TAP (GUARDS AGAINST INTERACTIVE CELL CONTROLS)
+    // =========================================================================
+
     private void OnRowDoubleTapped(object? sender, TappedEventArgs e)
     {
-        // Extract the DataGrid from the sender
-        if (sender is not DataGrid dataGrid) return;
+        // Ignore double-taps originating on row checkboxes or the dedicated Split Expander button.
+        if (UiInputGuards.IsInteractiveChildSource(e.Source))
+            return;
 
-        // Get the selected item (TransactionRowViewModel)
+        if (sender is not DataGrid dataGrid)
+            return;
+
         var selectedTransaction = dataGrid.SelectedItem as TransactionRowViewModel;
+        if (DataContext is not TransactionReviewViewModel viewModel)
+            return;
 
-        // Get the ViewModel from the DataContext
-        if (DataContext is not TransactionReviewViewModel viewModel) return;
-
-        // Execute the command to open the panel
         if (viewModel.SelectTransactionCommand.CanExecute(selectedTransaction))
         {
             viewModel.SelectTransactionCommand.Execute(selectedTransaction);
@@ -151,21 +195,6 @@ public partial class TransactionReviewView : UserControl
     // =========================================================================
     // FLOATING SCROLL-TO-TOP TRACKING
     // =========================================================================
-
-    private ScrollBar? _verticalScrollBar;
-    private const double ScrollToTopThreshold = 120.0;
-
-    protected override void OnLoaded(RoutedEventArgs e)
-    {
-        base.OnLoaded(e);
-        AttachVerticalScrollBar();
-    }
-
-    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
-    {
-        DetachVerticalScrollBar();
-        base.OnDetachedFromVisualTree(e);
-    }
 
     private void AttachVerticalScrollBar()
     {
@@ -211,7 +240,6 @@ public partial class TransactionReviewView : UserControl
     {
         if (DataContext is not TransactionReviewViewModel vm) return;
 
-        // Works for both flat and grouped DataGridCollectionView states
         var firstItem = vm.TransactionsView.OfType<object>().FirstOrDefault();
         if (firstItem != null)
         {

@@ -15,14 +15,15 @@ namespace IncomeExpenditureTracker.UI.TransactionReview;
 
 /// <summary>
 /// Defines the type of staged ledger mutation queued in the Checkout Cart.
-/// Declared at namespace scope so both TransactionReviewViewModel and StagingReviewModalViewModel resolve it directly.
+/// Declared at namespace scope so all Ledger ViewModels resolve it directly.
 /// </summary>
 public enum StagedOperationType
 {
     Edit = 0,
     Split = 1,
     RevertSplit = 2,
-    LinkTransfer = 3
+    LinkTransfer = 3,
+    UnlinkTransfer = 4
 }
 
 /// <summary>
@@ -63,34 +64,26 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     /// </summary>
     public ObservableCollection<TransactionCorrectionRowViewModel> StagedCorrections { get; } = new();
 
-    /// <summary>
-    /// Total count of staged edits.
-    /// Used in the footer summary (e.g., "Total Edits: 5").
-    /// </summary>
+    /// <summary>Total count of staged edits shown in the header badge and footer summary.</summary>
     public int TotalEditsCount => StagedCorrections.Count;
 
-    /// <summary>
-    /// Controls whether the Commit button is enabled.
-    /// </summary>
+    /// <summary>Controls whether the Commit and Discard buttons are enabled.</summary>
     public bool CanCommit => TotalEditsCount > 0 && !IsCommitting;
 
-    /// <summary>
-    /// Computed summary text for the footer.
-    /// Displays the total number of corrections and validates math integrity.
-    /// </summary>
+    /// <summary>Computed summary text for the footer.</summary>
     public string FooterSummary => IsCommitting
         ? $"Committing {TotalEditsCount} staged changes..."
         : $"Total Edits: {TotalEditsCount} | Ready to Commit";
 
-    /// <summary>
-    /// Callback invoked to hide the embedded overlay in TransactionReviewViewModel.
-    /// </summary>
+    /// <summary>Callback invoked to hide the embedded overlay in TransactionReviewViewModel.</summary>
     public Action? CloseAction { get; set; }
 
     /// <summary>
-    /// Callback invoked after a successful commit so the parent ledger refreshes grid data and balances.
+    /// Callback invoked after a successful commit.
+    /// The bool argument is true only when a new Tag or Payee was created during commit,
+    /// allowing the parent ledger to skip reloading all 5 MasterData tables when unnecessary.
     /// </summary>
-    public Func<Task>? OnCommitCompletedAsync { get; set; }
+    public Func<bool, Task>? OnCommitCompletedAsync { get; set; }
 
     /// <summary>
     /// Callback invoked after discarding one or all staged changes so the ledger reverts in-memory row values.
@@ -119,6 +112,29 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         OnPropertyChanged(nameof(TotalEditsCount));
         OnPropertyChanged(nameof(FooterSummary));
         OnPropertyChanged(nameof(CanCommit));
+    }
+
+    // =============================================================================
+    // SINGLE-OP-PER-ROW GUARD HELPERS
+    // =============================================================================
+
+    /// <summary>True if the row already has ANY staged operation (Edit, Split, RevertSplit, Link/Unlink Transfer).</summary>
+    public bool HasAnyStagedOperation(int transactionId)
+    {
+        return StagedCorrections.Any(c =>
+            c.TransactionId == transactionId ||
+            c.LinkedCreditTransactionId == transactionId);
+    }
+
+    /// <summary>
+    /// True if the row has a structural staged operation (Split, RevertSplit, LinkTransfer, UnlinkTransfer)
+    /// that must not be silently overwritten by a Bulk Edit.
+    /// </summary>
+    public bool HasConflictingStagedOperation(int transactionId)
+    {
+        return StagedCorrections.Any(c =>
+            c.OperationType != StagedOperationType.Edit &&
+            (c.TransactionId == transactionId || c.LinkedCreditTransactionId == transactionId));
     }
 
     // =============================================================================
@@ -184,9 +200,9 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Commits all staged operations (Edits, Splits, Revert Splits, and Transfer Links)
+    /// Commits all staged operations (Edits, Splits, Revert Splits, Unlink Transfers, and Transfer Links)
     /// inside a single atomic SQLite transaction via CommitStagedBatchAsync.
-    /// On failure, SQLite rolls back the entire batch and the modal stays open for retry.
+    /// Resolves/creates any new Tags or Payees right here so Discarding never leaves orphaned records.
     /// </summary>
     [RelayCommand]
     private async Task CommitUpdatesAsync()
@@ -207,24 +223,130 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         {
             var pendingItems = StagedCorrections.ToList();
             var editRows = pendingItems.Where(x => x.OperationType == StagedOperationType.Edit).ToList();
+            var splitRows = pendingItems.Where(x => x.OperationType == StagedOperationType.Split && x.SplitPreviewLines is { Count: >= 2 }).ToList();
+            var transferRows = pendingItems.Where(x => x.OperationType == StagedOperationType.LinkTransfer && x.LinkedCreditTransactionId.HasValue).ToList();
+
+            bool needsTaxonomyLookup = editRows.Count > 0 || splitRows.Count > 0 || transferRows.Count > 0;
+            bool taxonomyCreated = false;
+
+            var tagIdsByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var payeeIdsByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            if (needsTaxonomyLookup)
+            {
+                var tagsTask = _masterDataOrchestrator.GetAllTagsAsync();
+                var payeesTask = _masterDataOrchestrator.GetAllPayeesAsync();
+                await Task.WhenAll(tagsTask, payeesTask);
+
+                tagIdsByName = tagsTask.Result
+                    .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+
+                payeeIdsByName = payeesTask.Result
+                    .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+            }
+
+            async Task<int?> ResolveTagIdAsync(string? rawName)
+            {
+                if (string.IsNullOrWhiteSpace(rawName)) return null;
+                var name = rawName.Trim();
+                if (!tagIdsByName.TryGetValue(name, out int id))
+                {
+                    id = await _masterDataOrchestrator.GetOrCreateTagAsync(name);
+                    tagIdsByName[name] = id;
+                    taxonomyCreated = true;
+                }
+                return id;
+            }
+
+            async Task<int?> ResolvePayeeIdAsync(string? rawName)
+            {
+                if (string.IsNullOrWhiteSpace(rawName)) return null;
+                var name = rawName.Trim();
+                if (!payeeIdsByName.TryGetValue(name, out int id))
+                {
+                    var created = await _masterDataOrchestrator.CreatePayeeAsync(new Payee { Name = name });
+                    id = created.Id;
+                    payeeIdsByName[name] = id;
+                    taxonomyCreated = true;
+                }
+                return id;
+            }
+
+            // 1. Build Edit DTOs
+            var edits = new List<TransactionCorrectionDTO>(editRows.Count);
+            foreach (var row in editRows)
+            {
+                edits.Add(new TransactionCorrectionDTO
+                {
+                    TransactionId = (int)row.TransactionId,
+                    Date = row.Date,
+                    Debit = row.CorrectedDebit,
+                    Credit = row.CorrectedCredit,
+                    TargetTagId = await ResolveTagIdAsync(row.NewTag),
+                    PayeeId = await ResolvePayeeIdAsync(row.NewPayee),
+                    ReviewStatus = row.ReviewStatus,
+                    Memo = row.NewMemo ?? string.Empty,
+                    Source = row.Source,
+                    RawDescription = row.RawDescription,
+                    IsSplitChild = row.IsSplitChild
+                });
+            }
+
+            // 2. Build Split Child Entities from pure in-memory previews
+            var splits = new List<(int ParentId, List<Transaction> Children)>(splitRows.Count);
+            foreach (var splitRow in splitRows)
+            {
+                var children = new List<Transaction>(splitRow.SplitPreviewLines!.Count);
+                foreach (var preview in splitRow.SplitPreviewLines)
+                {
+                    int? tagId = await ResolveTagIdAsync(preview.RawTagName);
+                    int? payeeId = await ResolvePayeeIdAsync(preview.RawPayeeName);
+
+                    var childFlags = ReviewFlags.None;
+                    if (!tagId.HasValue) childFlags |= ReviewFlags.MissingTag;
+                    if (!payeeId.HasValue) childFlags |= ReviewFlags.MissingPayee;
+
+                    children.Add(new Transaction
+                    {
+                        Description = splitRow.RawDescription,
+                        Debit = preview.Debit,
+                        Credit = preview.Credit,
+                        TagId = tagId,
+                        PayeeId = payeeId,
+                        ReviewStatus = childFlags,
+                        RawAmountText = preview.Debit > 0 ? $"Dr: {preview.Debit:N2}" : $"Cr: {preview.Credit:N2}"
+                    });
+                }
+
+                splits.Add(((int)splitRow.TransactionId, children));
+            }
+
+            // 3. Resolve system "Transfer" tag once for all staged transfer links
+            var transfers = new List<(int DebitId, int CreditId, int TransferTagId)>(transferRows.Count);
+            if (transferRows.Count > 0)
+            {
+                int transferTagId = (await ResolveTagIdAsync("Transfer"))!.Value;
+                foreach (var transferRow in transferRows)
+                {
+                    transfers.Add(((int)transferRow.TransactionId, transferRow.LinkedCreditTransactionId!.Value, transferTagId));
+                }
+            }
 
             var request = new StagedBatchRequest
             {
-                Edits = editRows.Count > 0 ? await BuildCorrectionDtosAsync(editRows) : new List<TransactionCorrectionDTO>(),
-                Splits = pendingItems
-                    .Where(x => x.OperationType == StagedOperationType.Split && x.SplitChildren is { Count: >= 2 })
-                    .Select(x => ((int)x.TransactionId, x.SplitChildren!))
-                    .ToList(),
+                Edits = edits,
+                Splits = splits,
                 RevertSplitParentIds = pendingItems
                     .Where(x => x.OperationType == StagedOperationType.RevertSplit)
                     .Select(x => (int)x.TransactionId)
                     .ToList(),
-                Transfers = pendingItems
-                    .Where(x => x.OperationType == StagedOperationType.LinkTransfer &&
-                                x.LinkedCreditTransactionId.HasValue &&
-                                x.SystemTransferTagId.HasValue)
-                    .Select(x => ((int)x.TransactionId, x.LinkedCreditTransactionId!.Value, x.SystemTransferTagId!.Value))
-                    .ToList()
+                UnlinkTransferIds = pendingItems
+                    .Where(x => x.OperationType == StagedOperationType.UnlinkTransfer)
+                    .Select(x => (int)x.TransactionId)
+                    .ToList(),
+                Transfers = transfers
             };
 
             // Single all-or-nothing SQLite transaction
@@ -237,10 +359,9 @@ public partial class StagingReviewModalViewModel : ViewModelBase
                 $"Committed {committedCount} staged change(s) atomically.",
                 NotificationType.Success));
 
-            // Refresh parent ledger grid, taxonomy lists, and balances
             if (OnCommitCompletedAsync != null)
             {
-                await OnCommitCompletedAsync();
+                await OnCommitCompletedAsync(taxonomyCreated);
             }
 
             IsVisible = false;
@@ -256,84 +377,21 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         }
         catch (Exception)
         {
-            // Orchestrator logged and broadcasted CrudErrorMessage; keep modal open for retry
-            Broker.Send(new ToastNotificationMessage(
-                "Batch commit failed and was rolled back. Review your changes and try again.",
-                NotificationType.Error));
+            // Orchestrator already logged and broadcasted CrudErrorMessage; keep modal open for retry without double-toasting
         }
         finally
         {
             IsCommitting = false;
             OnPropertyChanged(nameof(FooterSummary));
-
             Broker.Send(new HideLoadingOverlayMessage());
         }
     }
 
-    /// <summary>
-    /// Resolves Tag and Payee names into database IDs (creating new records if the user typed a new name)
-    /// and maps staged edit rows into TransactionCorrectionDTOs.
-    /// </summary>
-    private async Task<List<TransactionCorrectionDTO>> BuildCorrectionDtosAsync(
-        List<TransactionCorrectionRowViewModel> editRows)
+    public override void Dispose()
     {
-        var tagsTask = _masterDataOrchestrator.GetAllTagsAsync();
-        var payeesTask = _masterDataOrchestrator.GetAllPayeesAsync();
-        await Task.WhenAll(tagsTask, payeesTask);
-
-        var tagIdsByName = tagsTask.Result
-            .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
-
-        var payeeIdsByName = payeesTask.Result
-            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
-
-        var dtos = new List<TransactionCorrectionDTO>(editRows.Count);
-
-        foreach (var row in editRows)
-        {
-            int? resolvedTagId = null;
-            if (!string.IsNullOrWhiteSpace(row.NewTag))
-            {
-                var tagName = row.NewTag.Trim();
-                if (!tagIdsByName.TryGetValue(tagName, out int tagId))
-                {
-                    tagId = await _masterDataOrchestrator.GetOrCreateTagAsync(tagName);
-                    tagIdsByName[tagName] = tagId;
-                }
-                resolvedTagId = tagId;
-            }
-
-            int? resolvedPayeeId = null;
-            if (!string.IsNullOrWhiteSpace(row.NewPayee))
-            {
-                var payeeName = row.NewPayee.Trim();
-                if (!payeeIdsByName.TryGetValue(payeeName, out int payeeId))
-                {
-                    var created = await _masterDataOrchestrator.CreatePayeeAsync(new Payee { Name = payeeName });
-                    payeeId = created.Id;
-                    payeeIdsByName[payeeName] = payeeId;
-                }
-                resolvedPayeeId = payeeId;
-            }
-
-            dtos.Add(new TransactionCorrectionDTO
-            {
-                TransactionId = (int)row.TransactionId,
-                Date = row.Date,
-                Debit = row.CorrectedDebit,
-                Credit = row.CorrectedCredit,
-                TargetTagId = resolvedTagId,
-                PayeeId = resolvedPayeeId,
-                ReviewStatus = row.ReviewStatus,
-                Memo = row.NewMemo ?? string.Empty,
-                Source = row.Source,
-                RawDescription = row.RawDescription
-            });
-        }
-
-        return dtos;
+        StagedCorrections.CollectionChanged -= OnStagedCorrectionsCollectionChanged;
+        base.Dispose();
+        GC.SuppressFinalize(this);
     }
 }
 
@@ -343,8 +401,6 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 
 /// <summary>
 /// Represents a single row in the Staging Review Modal DataGrid.
-/// This is a lightweight ViewModel that mirrors TransactionCorrectionDTO but adds UI-specific properties.
-/// Each row shows the delta between the original transaction state and the corrected state.
 /// </summary>
 public class TransactionCorrectionRowViewModel : ObservableObject
 {
@@ -358,141 +414,70 @@ public class TransactionCorrectionRowViewModel : ObservableObject
     private decimal _originalCredit;
     private decimal _correctedCredit;
 
-    public long TransactionId
-    {
-        get => _transactionId;
-        set => SetProperty(ref _transactionId, value);
-    }
+    public long TransactionId { get => _transactionId; set => SetProperty(ref _transactionId, value); }
+    public DateTime Date { get => _date; set => SetProperty(ref _date, value); }
+    public string OriginalMerchant { get => _originalMerchant; set => SetProperty(ref _originalMerchant, value); }
+    public string? NewPayee { get => _newPayee; set => SetProperty(ref _newPayee, value); }
+    public string? NewTag { get => _newTag; set => SetProperty(ref _newTag, value); }
+    public decimal OriginalDebit { get => _originalDebit; set => SetProperty(ref _originalDebit, value); }
+    public decimal CorrectedDebit { get => _correctedDebit; set => SetProperty(ref _correctedDebit, value); }
+    public decimal OriginalCredit { get => _originalCredit; set => SetProperty(ref _originalCredit, value); }
+    public decimal CorrectedCredit { get => _correctedCredit; set => SetProperty(ref _correctedCredit, value); }
 
-    public DateTime Date
-    {
-        get => _date;
-        set => SetProperty(ref _date, value);
-    }
-
-    public string OriginalMerchant
-    {
-        get => _originalMerchant;
-        set => SetProperty(ref _originalMerchant, value);
-    }
-
-    public string? NewPayee
-    {
-        get => _newPayee;
-        set => SetProperty(ref _newPayee, value);
-    }
-
-    public string? NewTag
-    {
-        get => _newTag;
-        set => SetProperty(ref _newTag, value);
-    }
-
-    public decimal OriginalDebit
-    {
-        get => _originalDebit;
-        set => SetProperty(ref _originalDebit, value);
-    }
-
-    public decimal CorrectedDebit
-    {
-        get => _correctedDebit;
-        set => SetProperty(ref _correctedDebit, value);
-    }
-
-    public decimal OriginalCredit
-    {
-        get => _originalCredit;
-        set => SetProperty(ref _originalCredit, value);
-    }
-
-    public decimal CorrectedCredit
-    {
-        get => _correctedCredit;
-        set => SetProperty(ref _correctedCredit, value);
-    }
-
-    /// <summary>
-    /// Displays the corrected amount (Debit or Credit, whichever is non-zero).
-    /// Used in the DataGrid to show the final corrected value.
-    /// </summary>
     public string CorrectedAmountDisplay
     {
         get
         {
-            if (CorrectedDebit > 0)
-                return $"-{CorrectedDebit:N2}";
-            if (CorrectedCredit > 0)
-                return $"+{CorrectedCredit:N2}";
+            if (CorrectedDebit > 0) return $"-{CorrectedDebit:N2}";
+            if (CorrectedCredit > 0) return $"+{CorrectedCredit:N2}";
             return "0.00";
         }
     }
 
     // =========================================================================
-    // UNIFIED STAGING METADATA (Supports Edit, Split, Revert Split & Transfer)
+    // UNIFIED STAGING METADATA (Edit, Split, Revert Split, Link & Unlink Transfer)
     // =========================================================================
 
     public StagedOperationType OperationType { get; set; } = StagedOperationType.Edit;
 
-    /// <summary>
-    /// Human-readable summary shown in the Staging Modal (e.g., "Split into 3 lines", "Link Transfer ↔ Tx #42").
-    /// </summary>
+    /// <summary>Human-readable summary shown in the Staging Modal (e.g., "Split into 3 lines").</summary>
     public string ActionSummary { get; set; } = "Edit";
 
-    /// <summary>
-    /// Sanitized source string used for retroactive payee/tag sweeps during ApplyCorrectionsAsync.
-    /// </summary>
+    /// <summary>Sanitized source string used for retroactive payee/tag sweeps.</summary>
     public string Source { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Raw bank description used for background tag rule learning during ApplyCorrectionsAsync.
-    /// </summary>
+    /// <summary>Raw bank description used for background tag rule learning and split child descriptions.</summary>
     public string RawDescription { get; set; } = string.Empty;
 
-    /// <summary>
-    /// Persisted Memo edit for standard Edit operations.
-    /// </summary>
+    /// <summary>Persisted Memo edit for standard Edit operations.</summary>
     public string? NewMemo { get; set; }
 
-    /// <summary>
-    /// Child rows prepared for atomic insertion when OperationType == Split.
-    /// </summary>
-    public List<Transaction>? SplitChildren { get; set; }
+    /// <summary>True when editing a child row of a split transaction (prevents retroactive sweeps & AI learning).</summary>
+    public bool IsSplitChild { get; set; }
 
-    /// <summary>
-    /// Human-readable child split breakdown shown beneath the parent row in the Staging Modal.
-    /// </summary>
+    /// <summary>Human-readable & raw child split lines shown beneath the parent row in the Staging Modal.</summary>
     public List<StagedSplitChildPreview>? SplitPreviewLines { get; set; }
 
-    /// <summary>
-    /// Controls visibility of the nested split breakdown inside DataGrid.RowDetailsTemplate.
-    /// </summary>
+    /// <summary>Controls visibility of the nested split breakdown inside DataGrid.RowDetailsTemplate.</summary>
     public bool HasSplitPreviewLines =>
         OperationType == StagedOperationType.Split && SplitPreviewLines is { Count: > 0 };
 
-    /// <summary>
-    /// Counterpart Credit transaction ID when OperationType == LinkTransfer (TransactionId holds the Debit ID).
-    /// </summary>
+    /// <summary>Counterpart transaction ID when OperationType == LinkTransfer or UnlinkTransfer.</summary>
     public int? LinkedCreditTransactionId { get; set; }
 
-    /// <summary>
-    /// Resolved System Transfer Tag ID when OperationType == LinkTransfer.
-    /// </summary>
-    public int? SystemTransferTagId { get; set; }
-
-    /// <summary>
-    /// Updated ReviewStatus flags to persist on standard Edit operations.
-    /// </summary>
+    /// <summary>Updated ReviewStatus flags for immediate visual preview in the ledger.</summary>
     public ReviewFlags ReviewStatus { get; set; } = ReviewFlags.None;
 }
 
 /// <summary>
-/// Read-only display row for a child split line rendered inside the Staging Modal's RowDetailsTemplate.
+/// Display & deferred-commit payload for a child split line rendered inside the Staging Modal.
 /// </summary>
 public sealed class StagedSplitChildPreview
 {
     public int LineNumber { get; init; }
     public string LineLabel => $"↳ Split #{LineNumber}";
+    public string? RawPayeeName { get; init; }
+    public string? RawTagName { get; init; }
     public string PayeeDisplay { get; init; } = "—";
     public string TagDisplay { get; init; } = "—";
     public decimal Debit { get; set; }

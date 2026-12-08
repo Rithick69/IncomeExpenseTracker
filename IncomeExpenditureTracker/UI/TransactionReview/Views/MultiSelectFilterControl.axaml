@@ -1,0 +1,61 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:IncomeExpenditureTracker.UI.TransactionReview"
+             mc:Ignorable="d"
+             x:Class="IncomeExpenditureTracker.UI.TransactionReview.MultiSelectFilterControl"
+             x:DataType="vm:MultiSelectFilterViewModel">
+
+    <!-- Reusable searchable multi-select dropdown button used for Accounts, Tags, Payees, and Batches -->
+    <Button Classes="Secondary"
+            x:Name="FilterTriggerButton"
+            HorizontalAlignment="Stretch"
+            HorizontalContentAlignment="Stretch"
+            Padding="10,7">
+        <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding SummaryText}"
+                       TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1"
+                       Text="▾"
+                       Margin="8,0,0,0"
+                       Foreground="{DynamicResource TextSecondary}"
+                       VerticalAlignment="Center" />
+        </Grid>
+
+        <Button.Flyout>
+            <Flyout Placement="BottomEdgeAlignedLeft">
+                <StackPanel Width="260" Spacing="10" Margin="4">
+                    <!-- Instant in-memory search inside the dropdown -->
+                    <TextBox Text="{Binding SearchQuery}"
+                             Watermark="{DynamicResource Locale_Ledger_Filter_Search_Placeholder}" />
+
+                    <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding Options}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:SelectableFilterOption">
+                                    <CheckBox Content="{Binding DisplayName}"
+                                              IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                              IsVisible="{Binding IsVisible}"
+                                              Margin="0,3" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+
+                    <Separator Background="{DynamicResource BorderSubtle}" />
+
+                    <Button Content="{DynamicResource Locale_Ledger_Filter_Clear_Button}"
+                            Classes="Secondary"
+                            Command="{Binding ClearSelectionCommand}"
+                            IsEnabled="{Binding HasSelection}"
+                            HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center"
+                            FontSize="12" />
+                </StackPanel>
+            </Flyout>
+        </Button.Flyout>
+    </Button>
+</UserControl>
