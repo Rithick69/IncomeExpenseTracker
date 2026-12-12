@@ -306,7 +306,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 
                     var childFlags = ReviewFlags.None;
                     if (!tagId.HasValue) childFlags |= ReviewFlags.MissingTag;
-                    if (!payeeId.HasValue) childFlags |= ReviewFlags.MissingPayee;
+                    if (preview.Credit > 0m && !payeeId.HasValue) childFlags |= ReviewFlags.MissingPayee;
 
                     children.Add(new Transaction
                     {
@@ -366,6 +366,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 
             IsVisible = false;
             CloseAction?.Invoke();
+            await Task.Yield();
         }
         catch (InvalidOperationException)
         {

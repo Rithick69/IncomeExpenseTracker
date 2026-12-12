@@ -114,6 +114,12 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
     public bool CanUnlinkTransfer =>
         SelectedTransaction != null && SelectedTransaction.IsTransfer;
 
+    /// <summary>
+    /// Allows adding a new split line only when unallocated funds remain (Remaining > 0).
+    /// Prevents adding redundant 0.00 lines once 100% of the transaction is already allocated.
+    /// </summary>
+    public bool CanAddSplitLine => SplitTransactions.Count == 0 || SplitRemainingAmount > 0.00m;
+
     /// <summary>True if the user has typed any unsaved change on the Details tab.</summary>
     public bool HasUnsavedDetailsChanges =>
         SelectedTransaction != null &&
@@ -263,7 +269,6 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
         if (value == 1 && SplitTransactions.Count == 0 && SelectedTransaction != null)
         {
             AddSplitLine();
-            AddSplitLine();
         }
     }
 
@@ -310,6 +315,8 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
     [RelayCommand]
     private void AddSplitLine()
     {
+        if (!CanAddSplitLine) return;
+
         var line = new SplitLineViewModel
         {
             LineNumber = SplitTransactions.Count + 1,
@@ -407,7 +414,9 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
 
         if (!hasValidSingleAmount) updatedFlags |= ReviewFlags.InvalidAmount;
         if (!EditDate.HasValue) updatedFlags |= ReviewFlags.InvalidDate;
-        if (string.IsNullOrWhiteSpace(SelectedTransaction.PayeeName)) updatedFlags |= ReviewFlags.MissingPayee;
+        // Payee is only required on Credit transactions; Debit rows without a Payee stay clean.
+        if (parsedCredit > 0m && string.IsNullOrWhiteSpace(SelectedTransaction.PayeeName))
+            updatedFlags |= ReviewFlags.MissingPayee;
         if (string.IsNullOrWhiteSpace(SelectedTransaction.TagName)) updatedFlags |= ReviewFlags.MissingTag;
 
         SelectedTransaction.ReviewStatus = updatedFlags;
@@ -554,13 +563,14 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
             EditAmountPairError = null;
         }
 
-        CanStageUpdates = dateRes.IsValid &&
-                          debitRes.IsValid &&
-                          creditRes.IsValid &&
-                          !HasEditAmountPairError &&
-                          payeeRes.IsValid &&
-                          tagRes.IsValid &&
-                          memoRes.IsValid;
+        CanStageUpdates = HasUnsavedDetailsChanges &&
+                        dateRes.IsValid &&
+                        debitRes.IsValid &&
+                        creditRes.IsValid &&
+                        !HasEditAmountPairError &&
+                        payeeRes.IsValid &&
+                        tagRes.IsValid &&
+                        memoRes.IsValid;
 
         return CanStageUpdates;
     }
@@ -615,6 +625,8 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
             : (SplitRemainingAmount < -0.05m
                 ? ThemeBrushHelper.Resolve("TextDanger", Brushes.IndianRed)
                 : ThemeBrushHelper.Resolve("AccentWarning", Brushes.Orange));
+
+        OnPropertyChanged(nameof(CanAddSplitLine));
     }
 
     private void NotifyStructuralStates()

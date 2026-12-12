@@ -70,7 +70,8 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         AccountFilter.HasSelection ||
         BatchFilter.HasSelection ||
         TagFilter.HasSelection ||
-        PayeeFilter.HasSelection;
+        PayeeFilter.HasSelection ||
+        SelectedTypeFilter != "All";
 
     /// <summary>
     /// True when a filter that can match inside split children is active,
@@ -94,7 +95,8 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         (AccountFilter.HasSelection ? 1 : 0) +
         (BatchFilter.HasSelection ? 1 : 0) +
         (TagFilter.HasSelection ? 1 : 0) +
-        (PayeeFilter.HasSelection ? 1 : 0);
+        (PayeeFilter.HasSelection ? 1 : 0) +
+        (SelectedTypeFilter != "All" ? 1 : 0);
 
     // =========================================================================
     // BALANCE PILLS, GROUPING & CROSS-PAGE SORTING
@@ -118,6 +120,11 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     public string SortDirectionTooltip => IsSortDescending
         ? "Descending (Newest / High to Low)"
         : "Ascending (Oldest / Low to High)";
+
+    public ObservableCollection<string> TypeFilterOptions { get; } = new() { "All", "Splits", "Transfers" };
+
+    [ObservableProperty]
+    private string _selectedTypeFilter = "All";
 
     // =========================================================================
     // CONSTRUCTOR
@@ -148,6 +155,12 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         var accountIds = AccountFilter.SelectedIds;
         var tagIds = TagFilter.SelectedIds;
         var payeeIds = PayeeFilter.SelectedIds;
+        var typeFilter = SelectedTypeFilter switch
+        {
+            "Splits" => TransactionTypeFilter.SplitsOnly,
+            "Transfers" => TransactionTypeFilter.TransfersOnly,
+            _ => TransactionTypeFilter.All
+        };
 
         return new TransactionFilterArgs(
             BatchIds: batchIds.Count > 0 ? batchIds : null,
@@ -159,6 +172,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
             DateFrom: StartDate?.DateTime,
             DateTo: EndDate?.DateTime,
             SortBy: SelectedSortBy,
+            TypeFilter: typeFilter,
             SortDescending: IsSortDescending,
             Limit: limit,
             Offset: offset);
@@ -174,6 +188,13 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     // =========================================================================
     // CHANGE HOOKS & COMMANDS
     // =========================================================================
+
+    partial void OnSelectedTypeFilterChanged(string value)
+    {
+        NotifyFilterStateChanged();
+        if (_suppressNotifications) return;
+        _onFiltersChanged();
+    }
 
     partial void OnStartDateChanged(DateTimeOffset? value)
     {
@@ -271,6 +292,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
             PayeeFilter.ClearSilently();
             SelectedGroupBy = "None";
             SelectedSortBy = "Date";
+            SelectedTypeFilter = "All";
             IsSortDescending = true;
             DateRangeError = null;
             SearchError = null;

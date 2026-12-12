@@ -110,11 +110,14 @@ public partial class TransactionReviewViewModel : ViewModelBase
         _isUpdatingSelection = true;
         try
         {
+            int count = 0;
             foreach (var row in _rawTransactions)
             {
+                if (row.IsSplitChild) continue;
                 row.IsSelected = value;
+                if (value) count++;
             }
-            BulkActions.UpdateSelectionCount(value ? _rawTransactions.Count : 0);
+            BulkActions.UpdateSelectionCount(count);
         }
         finally
         {
@@ -206,10 +209,9 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private async Task HandleCommitCompletedAsync(bool taxonomyCreated)
     {
-        ShowLoadingOverlay("Finalizing committed changes...");
+        IsBusy = true;
         try
         {
-            // Only reload all 5 MasterData tables if the commit actually created a new Tag or Payee.
             if (taxonomyCreated)
             {
                 FilterBar.SetSuppressNotifications(true);
@@ -224,11 +226,11 @@ public partial class TransactionReviewViewModel : ViewModelBase
             }
 
             await RefreshGlobalBalanceAsync();
-            await RefreshGridAsync();
+            await RefreshGridCoreAsync(suppressOverlay: true);
         }
         finally
         {
-            HideLoadingOverlay();
+            IsBusy = false;
         }
     }
 
@@ -300,7 +302,10 @@ public partial class TransactionReviewViewModel : ViewModelBase
     // =============================================================================
 
     [RelayCommand]
-    private async Task RefreshGridAsync()
+    private Task RefreshGridAsync()
+    => RefreshGridCoreAsync(suppressOverlay: false);
+
+    private async Task RefreshGridCoreAsync(bool suppressOverlay = false)
     {
         // Latest-wins cancellation: abort any older in-flight query when filters/search change rapidly.
         _refreshCts?.Cancel();
@@ -308,7 +313,8 @@ public partial class TransactionReviewViewModel : ViewModelBase
         _refreshCts = new CancellationTokenSource();
         var ct = _refreshCts.Token;
 
-        ShowLoadingOverlay("Refreshing transactions...");
+        if (!suppressOverlay)
+            ShowLoadingOverlay("Refreshing transactions...");
         try
         {
             var filters = FilterBar.BuildFilterArgs(SelectedPageSize, _currentOffset);
@@ -379,13 +385,13 @@ public partial class TransactionReviewViewModel : ViewModelBase
                     : $"Account {txn.AccountId}";
 
                 var row = MapToRowViewModel(txn, accountName, stagedIds, stagedEditsById);
-                row.PropertyChanged += OnTransactionRowPropertyChanged;
 
                 if (childrenByParentId.TryGetValue(row.Id, out var childEntities))
                 {
-                    foreach (var child in childEntities)
+                    for (int i = 0; i < childEntities.Count; i++)
                     {
-                        var childRow = MapToRowViewModel(child, accountName, stagedIds, stagedEditsById);
+                        var childRow = MapToRowViewModel(childEntities[i], accountName, stagedIds, stagedEditsById);
+                        childRow.IsLastSplitChild = (i == childEntities.Count - 1);
                         row.SplitChildren.Add(childRow);
                     }
 
@@ -393,7 +399,19 @@ public partial class TransactionReviewViewModel : ViewModelBase
                     row.IsSplitExpanded = autoExpandSplits && row.HasSplitChildren;
                 }
 
+                // Subscribe AFTER setting initial IsSplitExpanded so we don't double-insert children.
+                row.PropertyChanged += OnTransactionRowPropertyChanged;
+
                 _rawTransactions.Add(row);
+
+                // If auto-expanded by a child-level filter, insert children directly beneath the parent row.
+                if (row.IsSplitExpanded)
+                {
+                    foreach (var childRow in row.SplitChildren)
+                    {
+                        _rawTransactions.Add(childRow);
+                    }
+                }
 
             }
 
@@ -412,7 +430,8 @@ public partial class TransactionReviewViewModel : ViewModelBase
         }
         finally
         {
-            HideLoadingOverlay();
+            if (!suppressOverlay)
+                HideLoadingOverlay();
         }
     }
 
@@ -815,19 +834,66 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void OnTransactionRowPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (sender is TransactionRowViewModel parentRow &&
+            e.PropertyName == nameof(TransactionRowViewModel.IsSplitExpanded))
+        {
+            SyncSplitChildrenInGrid(parentRow);
+            return;
+        }
+
         if (_isUpdatingSelection || e.PropertyName != nameof(TransactionRowViewModel.IsSelected))
             return;
 
         _isUpdatingSelection = true;
         try
         {
-            int count = _rawTransactions.Count(t => t.IsSelected);
-            BulkActions.UpdateSelectionCount(count);
-            IsAllSelected = _rawTransactions.Count > 0 && count == _rawTransactions.Count;
+            int topLevelCount = 0;
+            int selectedCount = 0;
+
+            foreach (var row in _rawTransactions)
+            {
+                if (row.IsSplitChild) continue;
+                topLevelCount++;
+                if (row.IsSelected) selectedCount++;
+            }
+
+            BulkActions.UpdateSelectionCount(selectedCount);
+            IsAllSelected = topLevelCount > 0 && selectedCount == topLevelCount;
         }
         finally
         {
             _isUpdatingSelection = false;
+        }
+    }
+
+    /// <summary>
+    /// Inserts or removes a parent's split child rows directly beneath it in the DataGrid.
+    /// Replaces RowDetailsTemplate so Avalonia never leaves recycled empty placeholder boxes.
+    /// </summary>
+    private void SyncSplitChildrenInGrid(TransactionRowViewModel parentRow)
+    {
+        if (parentRow.SplitChildren.Count == 0) return;
+
+        if (parentRow.IsSplitExpanded)
+        {
+            int parentIndex = _rawTransactions.IndexOf(parentRow);
+            if (parentIndex < 0) return;
+
+            int insertIndex = parentIndex + 1;
+            foreach (var child in parentRow.SplitChildren)
+            {
+                if (!_rawTransactions.Contains(child))
+                {
+                    _rawTransactions.Insert(insertIndex++, child);
+                }
+            }
+        }
+        else
+        {
+            foreach (var child in parentRow.SplitChildren)
+            {
+                _rawTransactions.Remove(child);
+            }
         }
     }
 

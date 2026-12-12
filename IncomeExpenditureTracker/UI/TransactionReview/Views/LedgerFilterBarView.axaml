@@ -132,13 +132,18 @@
                                        FontSize="12"
                                        VerticalAlignment="Center" />
                             <Border Background="{DynamicResource AccentIndigo}"
-                                    CornerRadius="10"
-                                    Padding="6,1"
+                                    MinWidth="18"
+                                    Height="18"
+                                    CornerRadius="9"
+                                    Padding="5,0"
+                                    VerticalAlignment="Center"
                                     IsVisible="{Binding FilterBar.HasActiveFilters}">
                                 <TextBlock Text="{Binding FilterBar.ActiveFilterCount}"
                                            Foreground="{DynamicResource TextOnAccent}"
                                            FontWeight="Bold"
-                                           FontSize="10" />
+                                           FontSize="10"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center" />
                             </Border>
                             <TextBlock Text="▴"
                                        IsVisible="{Binding FilterBar.IsActionBarExpanded}"
@@ -225,6 +230,14 @@
                                   MinWidth="120" />
                     </StackPanel>
 
+                    <!-- Structural Type Filter (All / Splits / Transfers) -->
+                    <StackPanel Spacing="6" Margin="0,0,14,6">
+                        <TextBlock Text="{DynamicResource Locale_Ledger_TypeFilter_Label}" Classes="FormLabel" />
+                        <ComboBox ItemsSource="{Binding FilterBar.TypeFilterOptions}"
+                                  SelectedItem="{Binding FilterBar.SelectedTypeFilter}"
+                                  MinWidth="120" />
+                    </StackPanel>
+
                     <!-- Cross-Page SQLite Sort By + Direction Toggle -->
                     <StackPanel Spacing="6" Margin="0,0,14,6">
                         <TextBlock Text="{DynamicResource Locale_Ledger_SortBy_Label}" Classes="FormLabel" />
@@ -232,12 +245,31 @@
                             <ComboBox ItemsSource="{Binding FilterBar.SortByOptions}"
                                       SelectedItem="{Binding FilterBar.SelectedSortBy}"
                                       MinWidth="110" />
-                            <Button Content="{Binding FilterBar.SortDirectionIcon}"
-                                    Classes="Secondary"
+                            <Button Classes="Secondary"
                                     Command="{Binding FilterBar.ToggleSortDirectionCommand}"
                                     ToolTip.Tip="{Binding FilterBar.SortDirectionTooltip}"
-                                    FontWeight="Bold"
-                                    Padding="10,6" />
+                                    Width="34"
+                                    Height="34"
+                                    Padding="0"
+                                    HorizontalContentAlignment="Center"
+                                    VerticalContentAlignment="Center">
+                                <Panel Width="14" Height="14">
+                                    <!-- Descending Arrow (↓) -->
+                                    <Path Data="M 7,2 L 7,12 M 3,8 L 7,12 L 11,8"
+                                          Stroke="{DynamicResource TextPrimary}"
+                                          StrokeThickness="2.2"
+                                          StrokeLineCap="Round"
+                                          StrokeJoin="Round"
+                                          IsVisible="{Binding FilterBar.IsSortDescending}" />
+                                    <!-- Ascending Arrow (↑) -->
+                                    <Path Data="M 7,12 L 7,2 M 3,6 L 7,2 L 11,6"
+                                          Stroke="{DynamicResource TextPrimary}"
+                                          StrokeThickness="2.2"
+                                          StrokeLineCap="Round"
+                                          StrokeJoin="Round"
+                                          IsVisible="{Binding !FilterBar.IsSortDescending}" />
+                                </Panel>
+                            </Button>
                         </StackPanel>
                     </StackPanel>
 

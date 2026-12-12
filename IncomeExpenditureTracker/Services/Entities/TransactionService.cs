@@ -357,7 +357,7 @@ public class TransactionService : ITransactionService, IDisposable
                     if (correction.Date == default)
                         recalculatedFlags |= ReviewFlags.InvalidDate;
 
-                    if (!correction.PayeeId.HasValue || correction.PayeeId.Value <= 0)
+                    if (correction.Credit > 0m && (!correction.PayeeId.HasValue || correction.PayeeId.Value <= 0))
                         recalculatedFlags |= ReviewFlags.MissingPayee;
 
                     if (!correction.TargetTagId.HasValue || correction.TargetTagId.Value <= 0)
@@ -885,7 +885,7 @@ public class TransactionService : ITransactionService, IDisposable
         var tags = args.TagIds is { Count: > 0 } ? string.Join(",", args.TagIds.OrderBy(x => x)) : "";
         var payees = args.PayeeIds is { Count: > 0 } ? string.Join(",", args.PayeeIds.OrderBy(x => x)) : "";
 
-        return $"FILTER:B[{batches}]_A[{accounts}]_T[{tags}]_P[{payees}]_{args.Source}_{args.SearchText}_{args.IsTriageMode}_{(int?)args.SpecificError}_{args.DateFrom:yyyyMMdd}_{args.DateTo:yyyyMMdd}_{args.SortBy}_{args.SortDescending}_{args.Limit}_{args.Offset}";
+        return $"FILTER:B[{batches}]_A[{accounts}]_T[{tags}]_P[{payees}]_TY[{(int)args.TypeFilter}]_{args.Source}_{args.SearchText}_{args.IsTriageMode}_{(int?)args.SpecificError}_{args.DateFrom:yyyyMMdd}_{args.DateTo:yyyyMMdd}_{args.SortBy}_{args.SortDescending}_{args.Limit}_{args.Offset}";
     }
 
     private static string GetCountCacheKey(TransactionFilterArgs args)
@@ -895,7 +895,7 @@ public class TransactionService : ITransactionService, IDisposable
         var tags = args.TagIds is { Count: > 0 } ? string.Join(",", args.TagIds.OrderBy(x => x)) : "";
         var payees = args.PayeeIds is { Count: > 0 } ? string.Join(",", args.PayeeIds.OrderBy(x => x)) : "";
 
-        return $"COUNT:B[{batches}]_A[{accounts}]_T[{tags}]_P[{payees}]_{args.Source}_{args.SearchText}_{args.IsTriageMode}_{(int?)args.SpecificError}_{args.DateFrom:yyyyMMdd}_{args.DateTo:yyyyMMdd}";
+        return $"COUNT:B[{batches}]_A[{accounts}]_T[{tags}]_P[{payees}]_TY[{(int)args.TypeFilter}]_{args.Source}_{args.SearchText}_{args.IsTriageMode}_{(int?)args.SpecificError}_{args.DateFrom:yyyyMMdd}_{args.DateTo:yyyyMMdd}";
     }
 
     /// <summary>
@@ -1000,6 +1000,16 @@ public class TransactionService : ITransactionService, IDisposable
         {
             conditions.Add("t.Date <= @DateTo");
             parameters.Add("@DateTo", args.DateTo.Value.ToString("yyyy-MM-dd"));
+        }
+
+        // Filter specifically for Split Parents or Linked Transfers
+        if (args.TypeFilter == TransactionTypeFilter.SplitsOnly)
+        {
+            conditions.Add("(t.ReviewStatus & 16) = 16");
+        }
+        else if (args.TypeFilter == TransactionTypeFilter.TransfersOnly)
+        {
+            conditions.Add("t.LinkedTransactionId IS NOT NULL");
         }
 
         return (conditions, parameters);

@@ -180,4 +180,85 @@
         <Setter Property="Foreground" Value="{DynamicResource TextDanger}"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
+
+    <!-- Muted Indigo DataGrid Row Hover & Selection -->
+    <Style Selector="DataGridRow:pointerover /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <Style Selector="DataGridRow:selected /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RowSelectionBackground}" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <Style Selector="DataGridRow:selected:pointerover /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RowSelectionHoverBackground}" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <Style Selector="DataGridRow:selected:focus /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RowSelectionBackground}" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <!-- Expanded Split Child Rows: Subtle surface tint + full-width bottom Indigo line on the last child (L-border) -->
+    <Style Selector="DataGridRow.SplitChild:not(:selected):not(:pointerover) /template/ Rectangle#BackgroundRectangle">
+        <Setter Property="Fill" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="Opacity" Value="1" />
+    </Style>
+
+    <Style Selector="DataGridRow.LastSplitChild /template/ Rectangle#BottomGridLine">
+        <Setter Property="Fill" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="Height" Value="2" />
+    </Style>
+
+    <!-- =========================================================================
+         COMPACT SEGMENTED PANEL TABS (Slide-In Panels & Sidebars)
+         ========================================================================= -->
+    <Style Selector="TabControl.PanelTabs">
+        <Setter Property="Padding" Value="0" />
+    </Style>
+
+    <Style Selector="TabControl.PanelTabs /template/ ItemsPresenter#PART_ItemsPresenter">
+        <Setter Property="Margin" Value="20,10,20,4" />
+    </Style>
+
+    <Style Selector="TabControl.PanelTabs TabItem">
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="16,6" />
+        <Setter Property="Margin" Value="0,0,6,0" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="Opacity" Value="0.72" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <!-- Hide Avalonia's default green Fluent selection pipe -->
+    <Style Selector="TabControl.PanelTabs TabItem /template/ Border#PART_SelectedPipe">
+        <Setter Property="IsVisible" Value="False" />
+    </Style>
+
+    <Style Selector="TabControl.PanelTabs TabItem:pointerover">
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+    </Style>
+
+    <Style Selector="TabControl.PanelTabs TabItem:selected">
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="Opacity" Value="1" />
+        <Setter Property="Background" Value="{DynamicResource RowSelectionBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
+    </Style>
+
+    <Style Selector="TabControl.PanelTabs TabItem:disabled">
+        <Setter Property="Opacity" Value="0.45" />
+        <Setter Property="Cursor" Value="No" />
+    </Style>
 </Styles>

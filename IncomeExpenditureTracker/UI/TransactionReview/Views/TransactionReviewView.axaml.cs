@@ -36,15 +36,54 @@ public partial class TransactionReviewView : UserControl
     {
         base.OnLoaded(e);
         UiInputGuards.PreventUnfocusedComboBoxWheel(this);
+        AddHandler(PointerPressedEvent, OnRootPointerPressed, RoutingStrategies.Tunnel);
         RestoreColumnDisplayOrder();
         AttachVerticalScrollBar();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        RemoveHandler(PointerPressedEvent, OnRootPointerPressed);
         UiInputGuards.DetachUnfocusedComboBoxWheel(this);
         DetachVerticalScrollBar();
         base.OnDetachedFromVisualTree(e);
+    }
+
+    /// <summary>
+    /// Clears the DataGrid row highlight whenever the user clicks outside the grid
+    /// (e.g., filter bar, edit panel, or pagination footer).
+    /// </summary>
+    private void OnRootPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (LedgerDataGrid == null || LedgerDataGrid.SelectedItem == null)
+            return;
+
+        if (e.Source is Visual visual &&
+            (ReferenceEquals(visual, LedgerDataGrid) || visual.FindAncestorOfType<DataGrid>() == LedgerDataGrid))
+        {
+            return;
+        }
+
+        LedgerDataGrid.SelectedItem = null;
+    }
+
+    /// <summary>
+    /// Tags recycled DataGridRows with CSS classes so split children get a subtle surface tint
+    /// and the last child closes the Indigo L-border across the full width of the grid.
+    /// </summary>
+    private void OnGridLoadingRow(object? sender, DataGridRowEventArgs e)
+    {
+        if (e.Row.DataContext is TransactionRowViewModel row)
+        {
+            e.Row.Classes.Set("SplitChild", row.IsSplitChild);
+            e.Row.Classes.Set("LastSplitChild", row.IsLastSplitChild);
+        }
+    }
+
+    private void OnGridUnloadingRow(object? sender, DataGridRowEventArgs e)
+    {
+        e.Row.Classes.Set("SplitChild", false);
+        e.Row.Classes.Set("LastSplitChild", false);
     }
 
     // =========================================================================

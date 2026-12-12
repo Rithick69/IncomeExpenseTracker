@@ -39,6 +39,7 @@
                  2-TAB BODY: Enforces Hard Mutual Exclusion Between Details & Split
                  ================================================================= -->
             <TabControl Grid.Row="1"
+                        Classes="PanelTabs"
                         SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}"
                         Margin="0,6,0,0">
 
@@ -313,6 +314,7 @@
                             <Button Content="{DynamicResource Locale_Ledger_AddSplitLine_Button}"
                                     Classes="Secondary"
                                     Command="{Binding AddSplitLineCommand}"
+                                    IsEnabled="{Binding CanAddSplitLine}"
                                     HorizontalAlignment="Stretch"
                                     HorizontalContentAlignment="Center"
                                     FontSize="12"

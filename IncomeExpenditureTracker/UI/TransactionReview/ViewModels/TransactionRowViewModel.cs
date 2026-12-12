@@ -92,6 +92,9 @@ public partial class TransactionRowViewModel : ObservableObject
     public string SplitBadgeText => $"{SplitChildren.Count} splits";
     public string ExpandToggleIcon => IsSplitExpanded ? "▾" : "▸";
 
+    /// <summary>True on the final child row of a split family so the UI closes the L-border beneath it.</summary>
+    [ObservableProperty] private bool _isLastSplitChild;
+
     [RelayCommand]
     private void ToggleSplitExpanded()
     {

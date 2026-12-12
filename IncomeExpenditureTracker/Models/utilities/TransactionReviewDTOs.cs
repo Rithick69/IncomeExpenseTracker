@@ -58,6 +58,7 @@ public readonly record struct TransactionFilterArgs(
     ReviewFlags? SpecificError = null,
     DateTime? DateFrom = null,
     DateTime? DateTo = null,
+    TransactionTypeFilter TypeFilter = TransactionTypeFilter.All,
     string SortBy = "Date",
     bool SortDescending = true,
     int? Limit = 50,
@@ -71,4 +72,14 @@ public class PagedResult<T>
 {
     public IReadOnlyCollection<T> Items { get; init; } = new List<T>();
     public int TotalCount { get; init; }
+}
+
+/// <summary>
+/// Filters the ledger by structural transaction type.
+/// </summary>
+public enum TransactionTypeFilter
+{
+    All = 0,
+    SplitsOnly = 1,
+    TransfersOnly = 2
 }

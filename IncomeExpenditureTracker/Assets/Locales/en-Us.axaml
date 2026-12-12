@@ -398,6 +398,7 @@
     <system:String x:Key="Locale_Ledger_AllPayees_Placeholder">All Payees</system:String>
     <system:String x:Key="Locale_Ledger_Filter_Search_Placeholder">Search...</system:String>
     <system:String x:Key="Locale_Ledger_Filter_Clear_Button">Clear Selection</system:String>
+    <system:String x:Key="Locale_Ledger_TypeFilter_Label">Type</system:String>
 
     <!-- Ledger Balance Pills -->
     <system:String x:Key="Locale_Ledger_TotalBalance_Label">Total Balance:</system:String>

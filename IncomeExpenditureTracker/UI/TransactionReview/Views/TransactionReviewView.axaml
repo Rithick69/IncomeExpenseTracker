@@ -125,7 +125,6 @@
                     <DataGrid Grid.Row="1"
                               x:Name="LedgerDataGrid"
                               ItemsSource="{Binding TransactionsView}"
-                              RowDetailsVisibilityMode="Visible"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               GridLinesVisibility="All"
@@ -139,7 +138,9 @@
                               HorizontalScrollBarVisibility="Auto"
                               ColumnReordered="OnColumnReordered"
                               FontFeatures="tnum"
-                              DoubleTapped="OnRowDoubleTapped">
+                              DoubleTapped="OnRowDoubleTapped"
+                              LoadingRow="OnGridLoadingRow"
+                              UnloadingRow="OnGridUnloadingRow">
 
                         <DataGrid.Styles>
                             <Style Selector="DataGridColumnHeader">
@@ -196,114 +197,6 @@
                             </Style>
                         </DataGrid.Styles>
 
-                        <!-- Expandable Nested Split Children Panel -->
-                        <DataGrid.RowDetailsTemplate>
-                            <DataTemplate x:DataType="vm:TransactionRowViewModel">
-                                <Border IsVisible="{Binding IsSplitExpanded}"
-                                        Background="{DynamicResource BackgroundPrimary}"
-                                        BorderBrush="{DynamicResource AccentIndigo}"
-                                        BorderThickness="3,0,0,1"
-                                        Padding="48,8,16,8">
-                                    <ItemsControl ItemsSource="{Binding SplitChildren}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:TransactionRowViewModel">
-                                                <Border BorderBrush="{DynamicResource BorderSubtle}"
-                                                        BorderThickness="0,0,0,1"
-                                                        Padding="0,6">
-                                                    <Grid ColumnDefinitions="Auto,44,*,150,145,120,120,76">
-
-                                                        <!-- Staged Child Indicator Stripe -->
-                                                        <Border Grid.Column="0"
-                                                                Width="3"
-                                                                Margin="0,2,8,2"
-                                                                CornerRadius="2"
-                                                                Background="{DynamicResource AccentIndigo}"
-                                                                IsVisible="{Binding IsStaged}"
-                                                                ToolTip.Tip="{DynamicResource Locale_Ledger_StagedEdit_Tooltip}" />
-
-                                                        <!-- Quick Edit Child (Opens Slide-In Panel with Amounts Locked) -->
-                                                        <Button Grid.Column="1"
-                                                                Content="✎"
-                                                                Classes="GhostIcon"
-                                                                Command="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).SelectTransactionCommand}"
-                                                                CommandParameter="{Binding}"
-                                                                HorizontalAlignment="Center"
-                                                                VerticalAlignment="Center"
-                                                                Padding="6,3"
-                                                                ToolTip.Tip="{DynamicResource Locale_Ledger_SplitChild_EditTooltip}" />
-
-                                                        <!-- Split Label + Memo -->
-                                                        <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center" Margin="4,0,12,0">
-                                                            <TextBlock Text="{DynamicResource Locale_Ledger_SplitChild_Label}"
-                                                                       FontWeight="SemiBold"
-                                                                       FontSize="12"
-                                                                       Foreground="{DynamicResource AccentIndigoHover}" />
-                                                            <TextBlock Text="{Binding Memo}"
-                                                                       Classes="HelperText"
-                                                                       TextTrimming="CharacterEllipsis"
-                                                                       IsVisible="{Binding Memo, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                                                        </StackPanel>
-
-                                                        <!-- Child Payee -->
-                                                        <TextBlock Grid.Column="3"
-                                                                   Text="{Binding PayeeName, TargetNullValue='—'}"
-                                                                   FontSize="12"
-                                                                   Foreground="{DynamicResource TextPrimary}"
-                                                                   TextTrimming="CharacterEllipsis"
-                                                                   VerticalAlignment="Center"
-                                                                   Margin="6,0" />
-
-                                                        <!-- Child Tag -->
-                                                        <TextBlock Grid.Column="4"
-                                                                   Text="{Binding TagName, TargetNullValue='—'}"
-                                                                   FontSize="12"
-                                                                   Foreground="{DynamicResource TextPrimary}"
-                                                                   TextTrimming="CharacterEllipsis"
-                                                                   VerticalAlignment="Center"
-                                                                   Margin="6,0" />
-
-                                                        <!-- Child Debit -->
-                                                        <TextBlock Grid.Column="5"
-                                                                   Text="{Binding Debit, StringFormat='{}{0:N2}'}"
-                                                                   FontSize="12"
-                                                                   HorizontalAlignment="Right"
-                                                                   VerticalAlignment="Center"
-                                                                   Foreground="{DynamicResource TextDanger}"
-                                                                   FontFeatures="tnum"
-                                                                   Margin="0,0,12,0" />
-
-                                                        <!-- Child Credit -->
-                                                        <TextBlock Grid.Column="6"
-                                                                   Text="{Binding Credit, StringFormat='{}{0:N2}'}"
-                                                                   FontSize="12"
-                                                                   HorizontalAlignment="Right"
-                                                                   VerticalAlignment="Center"
-                                                                   Foreground="{DynamicResource AccentSuccess}"
-                                                                   FontFeatures="tnum"
-                                                                   Margin="0,0,12,0" />
-
-                                                        <!-- Child Status Badge -->
-                                                        <Border Grid.Column="7"
-                                                                HorizontalAlignment="Center"
-                                                                VerticalAlignment="Center"
-                                                                CornerRadius="10"
-                                                                Padding="7,3"
-                                                                Background="{DynamicResource BackgroundSecondary}"
-                                                                ToolTip.Tip="{Binding StatusTooltip}">
-                                                            <TextBlock Text="{Binding StatusIcon}"
-                                                                       Foreground="{Binding StatusColor}"
-                                                                       FontSize="12"
-                                                                       FontWeight="Bold" />
-                                                        </Border>
-                                                    </Grid>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </Border>
-                            </DataTemplate>
-                        </DataGrid.RowDetailsTemplate>
-
                         <DataGrid.Columns>
 
                             <!-- Fixed Col 0: Select Checkbox + Draft Row Accent Stripe -->
@@ -323,12 +216,18 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <Grid>
+                                            <!-- Subtle Left Indigo Stripe for Staged Rows or Split Children -->
                                             <Border Width="3"
                                                     HorizontalAlignment="Left"
                                                     Background="{DynamicResource AccentIndigo}"
                                                     IsVisible="{Binding IsStaged}"
                                                     ToolTip.Tip="{DynamicResource Locale_Ledger_StagedEdit_Tooltip}" />
+                                            <Border Width="3"
+                                                    HorizontalAlignment="Left"
+                                                    Background="{DynamicResource AccentIndigo}"
+                                                    IsVisible="{Binding IsSplitChild}" />
                                             <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                      IsVisible="{Binding !IsSplitChild}"
                                                       HorizontalAlignment="Center"
                                                       VerticalAlignment="Center"
                                                       Padding="0"
@@ -364,30 +263,62 @@
                             </DataGridTemplateColumn>
 
                             <!-- Fixed Col 2: Dedicated Split Expander Column (Always reachable, never clipped by Merchant text) -->
-                            <DataGridTemplateColumn Width="40"
-                                                    MinWidth="40"
+                            <DataGridTemplateColumn Width="48"
+                                                    MinWidth="48"
                                                     CanUserReorder="False"
                                                     CanUserResize="False"
                                                     CanUserSort="False">
                                 <DataGridTemplateColumn.Header>
                                     <TextBlock Text="⑂"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center"
-                                               Foreground="{DynamicResource TextSecondary}"
-                                               ToolTip.Tip="{DynamicResource Locale_Ledger_Grid_SplitsHeader_Tooltip}" />
+                                                FontSize="14"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                Foreground="{DynamicResource TextSecondary}"
+                                                ToolTip.Tip="{DynamicResource Locale_Ledger_Grid_SplitsHeader_Tooltip}" />
                                 </DataGridTemplateColumn.Header>
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
-                                        <Button Content="{Binding ExpandToggleIcon}"
-                                                Classes="GhostIcon"
-                                                Command="{Binding ToggleSplitExpandedCommand}"
-                                                IsVisible="{Binding HasSplitChildren}"
-                                                HorizontalAlignment="Center"
-                                                VerticalAlignment="Center"
-                                                Padding="6,4"
-                                                FontWeight="Bold"
-                                                Foreground="{DynamicResource AccentIndigo}"
-                                                ToolTip.Tip="{Binding SplitBadgeText}" />
+                                        <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <!-- Expand / Collapse Button on Split Parents -->
+                                            <Button Command="{Binding ToggleSplitExpandedCommand}"
+                                                    IsVisible="{Binding HasSplitChildren}"
+                                                    Width="26"
+                                                    Height="26"
+                                                    Padding="0"
+                                                    CornerRadius="6"
+                                                    Background="{DynamicResource RowSelectionBackground}"
+                                                    BorderBrush="{DynamicResource AccentIndigo}"
+                                                    BorderThickness="1"
+                                                    HorizontalContentAlignment="Center"
+                                                    VerticalContentAlignment="Center"
+                                                    Cursor="Hand"
+                                                    ToolTip.Tip="{Binding SplitBadgeText}">
+                                                <Panel Width="9" Height="9">
+                                                    <!-- Collapsed: Right-pointing vector triangle -->
+                                                    <Path Data="M 2,0 L 8,4.5 L 2,9 Z"
+                                                          Fill="{DynamicResource TextPrimary}"
+                                                          Stretch="Uniform"
+                                                          HorizontalAlignment="Center"
+                                                          VerticalAlignment="Center"
+                                                          IsVisible="{Binding !IsSplitExpanded}" />
+                                                    <!-- Expanded: Down-pointing vector triangle -->
+                                                    <Path Data="M 0,2 L 9,2 L 4.5,8 Z"
+                                                          Fill="{DynamicResource TextPrimary}"
+                                                          Stretch="Uniform"
+                                                          HorizontalAlignment="Center"
+                                                          VerticalAlignment="Center"
+                                                          IsVisible="{Binding IsSplitExpanded}" />
+                                                </Panel>
+                                            </Button>
+
+                                            <!-- Tree Connector on Split Children -->
+                                            <TextBlock Text="↳"
+                                                       FontSize="14"
+                                                       Foreground="{DynamicResource AccentIndigo}"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       IsVisible="{Binding IsSplitChild}" />
+                                        </Panel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -419,7 +350,7 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <!-- Merchant Column (Clean 2-line display + pure read-only full-narration tooltip) -->
+                            <!-- Merchant Column (Standard 2-line display; Split Allocation badge on child rows) -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Merchant}"
                                                     vm:TransactionReviewView.ColumnKey="Merchant"
                                                     IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowMerchant}"
@@ -433,15 +364,31 @@
                                                     VerticalAlignment="Center"
                                                     Background="Transparent"
                                                     ToolTip.Tip="{Binding RawDescription}">
-                                            <TextBlock Text="{Binding SanitizedSource}"
-                                                       FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource TextPrimary}"
-                                                       TextWrapping="NoWrap"
-                                                       TextTrimming="CharacterEllipsis" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                <Border Background="{DynamicResource RowSelectionBackground}"
+                                                        BorderBrush="{DynamicResource AccentIndigo}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding IsSplitChild}">
+                                                    <TextBlock Text="{DynamicResource Locale_Ledger_SplitChild_Label}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimary}" />
+                                                </Border>
+                                                <TextBlock Text="{Binding SanitizedSource}"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimary}"
+                                                           TextWrapping="NoWrap"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
                                             <TextBlock Text="{Binding RawDescription}"
                                                        Classes="HelperText"
                                                        TextWrapping="NoWrap"
-                                                       TextTrimming="CharacterEllipsis" />
+                                                       TextTrimming="CharacterEllipsis"
+                                                       IsVisible="{Binding !IsSplitChild}" />
                                         </StackPanel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -552,7 +499,6 @@
                     <!-- Floating Scroll-to-Top Button -->
                     <Button x:Name="ScrollToTopButton"
                             Grid.Row="1"
-                            Content="↑"
                             Classes="FloatingFab"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Bottom"
@@ -560,7 +506,15 @@
                             ZIndex="30"
                             IsVisible="False"
                             Click="OnScrollToTopClicked"
-                            ToolTip.Tip="{DynamicResource Locale_Ledger_ScrollToTop_Tooltip}" />
+                            ToolTip.Tip="{DynamicResource Locale_Ledger_ScrollToTop_Tooltip}">
+                        <Path Data="M 7,12 L 7,2 M 3,6 L 7,2 L 11,6"
+                              Width="14"
+                              Height="14"
+                              Stroke="{DynamicResource TextOnAccent}"
+                              StrokeThickness="2.4"
+                              StrokeLineCap="Round"
+                              StrokeJoin="Round" />
+                    </Button>
                 </Grid>
             </Border>
 
