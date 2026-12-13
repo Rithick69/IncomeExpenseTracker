@@ -54,6 +54,12 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanCommit))]
     private bool _isCommitting = false;
 
+    /// <summary>
+    /// Flattened view of StagedCorrections + any Split/Transfer child preview lines.
+    /// Bound to the Staging Modal DataGrid instead of RowDetailsTemplate to eliminate empty ghost rows.
+    /// </summary>
+    public ObservableCollection<TransactionCorrectionRowViewModel> DisplayRows { get; } = new();
+
     // =============================================================================
     // STAGED CORRECTIONS DATA
     // =============================================================================
@@ -109,9 +115,41 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 
     private void OnStagedCorrectionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
+        RebuildDisplayRows();
         OnPropertyChanged(nameof(TotalEditsCount));
         OnPropertyChanged(nameof(FooterSummary));
         OnPropertyChanged(nameof(CanCommit));
+    }
+
+    private void RebuildDisplayRows()
+    {
+        DisplayRows.Clear();
+
+        foreach (var item in StagedCorrections)
+        {
+            DisplayRows.Add(item);
+
+            if (item.HasSplitPreviewLines && item.SplitPreviewLines != null)
+            {
+                for (int i = 0; i < item.SplitPreviewLines.Count; i++)
+                {
+                    var child = item.SplitPreviewLines[i];
+                    DisplayRows.Add(new TransactionCorrectionRowViewModel
+                    {
+                        TransactionId = item.TransactionId,
+                        Date = item.Date,
+                        ActionSummary = child.LineLabel,
+                        OriginalMerchant = child.DescriptionDisplay,
+                        NewPayee = child.PayeeDisplay,
+                        NewTag = child.TagDisplay,
+                        CorrectedDebit = child.Debit,
+                        CorrectedCredit = child.Credit,
+                        IsChildPreviewRow = true,
+                        IsLastChildPreviewRow = (i == item.SplitPreviewLines.Count - 1)
+                    });
+                }
+            }
+        }
     }
 
     // =============================================================================
@@ -324,14 +362,12 @@ public partial class StagingReviewModalViewModel : ViewModelBase
             }
 
             // 3. Resolve system "Transfer" tag once for all staged transfer links
-            var transfers = new List<(int DebitId, int CreditId, int TransferTagId)>(transferRows.Count);
-            if (transferRows.Count > 0)
+            var transfers = new List<(int DebitId, int CreditId, int TransferTagId, string? Memo)>(transferRows.Count);
+            foreach (var transferRow in transferRows)
             {
-                int transferTagId = (await ResolveTagIdAsync("Transfer"))!.Value;
-                foreach (var transferRow in transferRows)
-                {
-                    transfers.Add(((int)transferRow.TransactionId, transferRow.LinkedCreditTransactionId!.Value, transferTagId));
-                }
+                var tagName = string.IsNullOrWhiteSpace(transferRow.NewTag) ? "Transfer" : transferRow.NewTag.Trim();
+                int transferTagId = (await ResolveTagIdAsync(tagName))!.Value;
+                transfers.Add(((int)transferRow.TransactionId, transferRow.LinkedCreditTransactionId!.Value, transferTagId, transferRow.NewMemo));
             }
 
             var request = new StagedBatchRequest
@@ -461,22 +497,35 @@ public class TransactionCorrectionRowViewModel : ObservableObject
 
     /// <summary>Controls visibility of the nested split breakdown inside DataGrid.RowDetailsTemplate.</summary>
     public bool HasSplitPreviewLines =>
-        OperationType == StagedOperationType.Split && SplitPreviewLines is { Count: > 0 };
+        (OperationType == StagedOperationType.Split || OperationType == StagedOperationType.LinkTransfer) &&
+        SplitPreviewLines is { Count: > 0 };
 
     /// <summary>Counterpart transaction ID when OperationType == LinkTransfer or UnlinkTransfer.</summary>
     public int? LinkedCreditTransactionId { get; set; }
 
     /// <summary>Updated ReviewStatus flags for immediate visual preview in the ledger.</summary>
     public ReviewFlags ReviewStatus { get; set; } = ReviewFlags.None;
+
+    /// <summary>True for flattened Split/Transfer child preview lines in the Staging Modal.</summary>
+    public bool IsChildPreviewRow { get; init; }
+
+    /// <summary>True on the final preview line of a Split/Transfer so the Indigo L-border closes cleanly.</summary>
+    public bool IsLastChildPreviewRow { get; init; }
+
+    /// <summary>Hides repeating dates on indented child preview rows.</summary>
+    public string DateDisplay => IsChildPreviewRow ? string.Empty : Date.ToString("dd-MMM-yyyy");
 }
 
 /// <summary>
 /// Display & deferred-commit payload for a child split line rendered inside the Staging Modal.
 /// </summary>
+
 public sealed class StagedSplitChildPreview
 {
     public int LineNumber { get; init; }
-    public string LineLabel => $"↳ Split #{LineNumber}";
+    public string? LabelOverride { get; init; }
+    public string LineLabel => LabelOverride ?? $"↳ Split #{LineNumber}";
+    public string DescriptionDisplay { get; init; } = string.Empty;
     public string? RawPayeeName { get; init; }
     public string? RawTagName { get; init; }
     public string PayeeDisplay { get; init; } = "—";

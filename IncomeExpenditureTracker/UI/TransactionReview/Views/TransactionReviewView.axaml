@@ -225,9 +225,9 @@
                                             <Border Width="3"
                                                     HorizontalAlignment="Left"
                                                     Background="{DynamicResource AccentIndigo}"
-                                                    IsVisible="{Binding IsSplitChild}" />
+                                                    IsVisible="{Binding IsChildRow}" />
                                             <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                      IsVisible="{Binding !IsSplitChild}"
+                                                      IsVisible="{Binding CanSelectRow}"
                                                       HorizontalAlignment="Center"
                                                       VerticalAlignment="Center"
                                                       Padding="0"
@@ -237,7 +237,7 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <!-- Fixed Col 1: Quick Edit Action Column -->
+                            <!-- Col 1: Quick Edit Action Column -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Edit}"
                                                     Width="72"
                                                     CanUserReorder="False"
@@ -262,14 +262,14 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <!-- Fixed Col 2: Dedicated Split Expander Column (Always reachable, never clipped by Merchant text) -->
+                            <!-- Col 2: Reusable Group Expander Column (Splits, Linked Transfers & Future Groups) -->
                             <DataGridTemplateColumn Width="48"
                                                     MinWidth="48"
                                                     CanUserReorder="False"
                                                     CanUserResize="False"
                                                     CanUserSort="False">
                                 <DataGridTemplateColumn.Header>
-                                    <TextBlock Text="⑂"
+                                    <TextBlock Text="(▸/▾)"
                                                 FontSize="14"
                                                 HorizontalAlignment="Center"
                                                 VerticalAlignment="Center"
@@ -279,9 +279,9 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <Panel HorizontalAlignment="Center" VerticalAlignment="Center">
-                                            <!-- Expand / Collapse Button on Split Parents -->
-                                            <Button Command="{Binding ToggleSplitExpandedCommand}"
-                                                    IsVisible="{Binding HasSplitChildren}"
+                                            <!-- Expand / Collapse Button on Split Parents & Transfer Group Headers -->
+                                            <Button Command="{Binding ToggleExpandedCommand}"
+                                                    IsVisible="{Binding HasChildren}"
                                                     Width="26"
                                                     Height="26"
                                                     Padding="0"
@@ -292,7 +292,7 @@
                                                     HorizontalContentAlignment="Center"
                                                     VerticalContentAlignment="Center"
                                                     Cursor="Hand"
-                                                    ToolTip.Tip="{Binding SplitBadgeText}">
+                                                    ToolTip.Tip="{Binding GroupBadgeText}">
                                                 <Panel Width="9" Height="9">
                                                     <!-- Collapsed: Right-pointing vector triangle -->
                                                     <Path Data="M 2,0 L 8,4.5 L 2,9 Z"
@@ -300,14 +300,14 @@
                                                           Stretch="Uniform"
                                                           HorizontalAlignment="Center"
                                                           VerticalAlignment="Center"
-                                                          IsVisible="{Binding !IsSplitExpanded}" />
+                                                          IsVisible="{Binding !IsExpanded}" />
                                                     <!-- Expanded: Down-pointing vector triangle -->
                                                     <Path Data="M 0,2 L 9,2 L 4.5,8 Z"
                                                           Fill="{DynamicResource TextPrimary}"
                                                           Stretch="Uniform"
                                                           HorizontalAlignment="Center"
                                                           VerticalAlignment="Center"
-                                                          IsVisible="{Binding IsSplitExpanded}" />
+                                                          IsVisible="{Binding IsExpanded}" />
                                                 </Panel>
                                             </Button>
 
@@ -317,7 +317,7 @@
                                                        Foreground="{DynamicResource AccentIndigo}"
                                                        HorizontalAlignment="Center"
                                                        VerticalAlignment="Center"
-                                                       IsVisible="{Binding IsSplitChild}" />
+                                                       IsVisible="{Binding IsChildRow}" />
                                         </Panel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -350,7 +350,7 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
 
-                            <!-- Merchant Column (Standard 2-line display; Split Allocation badge on child rows) -->
+                            <!-- Merchant Column (Standard 2-line display) -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Merchant}"
                                                     vm:TransactionReviewView.ColumnKey="Merchant"
                                                     IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowMerchant}"
@@ -365,6 +365,22 @@
                                                     Background="Transparent"
                                                     ToolTip.Tip="{Binding RawDescription}">
                                             <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+
+                                                <!-- Transfer Group Pill (Synthetic Header) -->
+                                                <Border Background="{DynamicResource RowSelectionBackground}"
+                                                        BorderBrush="{DynamicResource AccentIndigo}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,1"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding IsVirtualGroupHeader}">
+                                                    <TextBlock Text="{DynamicResource Locale_Ledger_TransferGroup_Label}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimary}" />
+                                                </Border>
+
+                                                <!-- Split Allocation Pill (Split Child) -->
                                                 <Border Background="{DynamicResource RowSelectionBackground}"
                                                         BorderBrush="{DynamicResource AccentIndigo}"
                                                         BorderThickness="1"
@@ -388,7 +404,7 @@
                                                        Classes="HelperText"
                                                        TextWrapping="NoWrap"
                                                        TextTrimming="CharacterEllipsis"
-                                                       IsVisible="{Binding !IsSplitChild}" />
+                                                       IsVisible="{Binding !IsVirtualGroupHeader}" />
                                         </StackPanel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
@@ -417,11 +433,12 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <TextBlock Text="{Binding Debit, StringFormat='{}{0:N2}'}"
-                                                   HorizontalAlignment="Right"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource TextDanger}"
-                                                   FontFeatures="tnum"
-                                                   Margin="0,0,12,0" />
+                                                    IsVisible="{Binding !IsVirtualGroupHeader}"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{DynamicResource TextDanger}"
+                                                    FontFeatures="tnum"
+                                                    Margin="0,0,12,0" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -435,11 +452,12 @@
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
                                         <TextBlock Text="{Binding Credit, StringFormat='{}{0:N2}'}"
-                                                   HorizontalAlignment="Right"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource AccentSuccess}"
-                                                   FontFeatures="tnum"
-                                                   Margin="0,0,12,0" />
+                                                    IsVisible="{Binding !IsVirtualGroupHeader}"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Center"
+                                                    Foreground="{DynamicResource AccentSuccess}"
+                                                    FontFeatures="tnum"
+                                                    Margin="0,0,12,0" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>

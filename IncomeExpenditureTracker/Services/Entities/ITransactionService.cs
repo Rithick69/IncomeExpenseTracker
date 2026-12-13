@@ -100,6 +100,7 @@ public interface ITransactionService
         int debitTransactionId,
         int creditTransactionId,
         int systemTransferTagId,
+        string? memo = null,
         IDbConnection? conn = null,
         IDbTransaction? tx = null,
         CancellationToken ct = default);
@@ -121,6 +122,16 @@ public interface ITransactionService
 
     Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(
         IReadOnlyList<int> parentIds,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Fetches specific transactions by their IDs in one batched query.
+    /// Used to hydrate linked transfer counterparts that fall outside the current page or account filter.
+    /// </summary>
+    Task<IReadOnlyList<Transaction>> GetTransactionsByIdsAsync(
+        IReadOnlyList<int> ids,
         IDbConnection? conn = null,
         IDbTransaction? tx = null,
         CancellationToken ct = default);

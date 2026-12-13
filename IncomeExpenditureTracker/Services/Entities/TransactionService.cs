@@ -539,6 +539,7 @@ public class TransactionService : ITransactionService, IDisposable
         int debitTransactionId,
         int creditTransactionId,
         int systemTransferTagId,
+        string? memo = null,
         IDbConnection? conn = null,
         IDbTransaction? tx = null,
         CancellationToken ct = default)
@@ -604,18 +605,21 @@ public class TransactionService : ITransactionService, IDisposable
                     UPDATE Transactions
                     SET LinkedTransactionId = @LinkedId,
                         TagId = @TagId,
+                        Memo = CASE WHEN @Memo IS NOT NULL AND @Memo != '' THEN @Memo ELSE Memo END,
                         ReviewStatus = (ReviewStatus & ~8)
                     WHERE Id = @TargetId;";
 
+                var trimmedMemo = string.IsNullOrWhiteSpace(memo) ? null : memo.Trim();
+
                 await connection.ExecuteAsync(new CommandDefinition(
                     updateSql,
-                    new { LinkedId = creditTransactionId, TagId = systemTransferTagId, TargetId = debitTransactionId },
+                    new { LinkedId = creditTransactionId, TagId = systemTransferTagId, Memo = trimmedMemo, TargetId = debitTransactionId },
                     transaction: transaction,
                     cancellationToken: cancelToken));
 
                 await connection.ExecuteAsync(new CommandDefinition(
                     updateSql,
-                    new { LinkedId = debitTransactionId, TagId = systemTransferTagId, TargetId = creditTransactionId },
+                    new { LinkedId = debitTransactionId, TagId = systemTransferTagId, Memo = trimmedMemo, TargetId = creditTransactionId },
                     transaction: transaction,
                     cancellationToken: cancelToken));
             }, conn, tx, ct);
@@ -831,6 +835,50 @@ public class TransactionService : ITransactionService, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to fetch split children for parent IDs: {ParentIds}.", string.Join(",", parentIds));
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<Transaction>> GetTransactionsByIdsAsync(
+        IReadOnlyList<int> ids,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (ids == null || ids.Count == 0)
+            return Array.Empty<Transaction>();
+
+        try
+        {
+            var distinctIds = ids.Distinct().ToList();
+            var sql = $@"
+                SELECT {TransactionSelectColumns}
+                FROM Transactions t
+                WHERE t.Id IN @Ids;";
+
+            async Task<IReadOnlyList<Transaction>> FetchChunkedAsync(IDbConnection connection, IDbTransaction? transaction, CancellationToken cancelToken)
+            {
+                var results = new List<Transaction>(distinctIds.Count);
+                foreach (var chunk in distinctIds.Chunk(SqliteInClauseChunkSize))
+                {
+                    var rows = await connection.QueryAsync<Transaction>(
+                        new CommandDefinition(sql, new { Ids = chunk }, transaction: transaction, cancellationToken: cancelToken));
+                    results.AddRange(rows);
+                }
+                return results;
+            }
+
+            if (conn != null)
+                return await FetchChunkedAsync(conn, tx, ct);
+
+            return await _database.ExecuteWithRetryAsync(
+                (connection, cancelToken) => FetchChunkedAsync(connection, null, cancelToken), ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch transactions by IDs ({Count} requested).", ids.Count);
             throw;
         }
     }

@@ -399,6 +399,8 @@
     <system:String x:Key="Locale_Ledger_Filter_Search_Placeholder">Search...</system:String>
     <system:String x:Key="Locale_Ledger_Filter_Clear_Button">Clear Selection</system:String>
     <system:String x:Key="Locale_Ledger_TypeFilter_Label">Type</system:String>
+    <system:String x:Key="Locale_Ledger_Grid_GroupHeader_Tooltip">Expand or collapse grouped rows (Splits &amp; Transfers)</system:String>
+    <system:String x:Key="Locale_Ledger_TransferGroup_Label">⇄ Transfer</system:String>
 
     <!-- Ledger Balance Pills -->
     <system:String x:Key="Locale_Ledger_TotalBalance_Label">Total Balance:</system:String>
@@ -416,6 +418,12 @@
     <system:String x:Key="Locale_Ledger_BulkModal_TransferTitle">Link as Internal Transfer</system:String>
     <system:String x:Key="Locale_Ledger_BulkModal_TransferSubtitle">Requires exactly 2 selected rows (1 Debit, 1 Credit) with identical amounts. Staged until committed.</system:String>
     <system:String x:Key="Locale_Ledger_StagingModal_ActionType">Action</system:String>
+    <system:String x:Key="Locale_Ledger_BulkModal_TransferConfigTitle">Configure Transfer Link</system:String>
+    <system:String x:Key="Locale_Ledger_TransferTag_FallbackPlaceholder">Transfer (default if left blank)</system:String>
+    <system:String x:Key="Locale_Ledger_TransferConfig_BackButton">Back</system:String>
+    <system:String x:Key="Locale_Ledger_StageTransfer_Button">Stage Transfer Link</system:String>
+    <system:String x:Key="Locale_Ledger_TransferTag_Label">Tag</system:String>
+
     <!-- Split Transaction Live Allocation & Staged Actions -->
     <system:String x:Key="Locale_Ledger_Split_Original_Label">Original</system:String>
     <system:String x:Key="Locale_Ledger_Split_Allocated_Label">Allocated</system:String>

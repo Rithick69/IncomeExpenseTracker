@@ -37,7 +37,7 @@ public interface ITransactionReviewOrchestrator
     /// <summary>
     /// Links two selected transactions (one debit, one credit) together as a Transfer.
     /// </summary>
-    Task LinkTransferAsync(int debitTransactionId, int creditTransactionId, int systemTransferTagId, CancellationToken ct = default);
+    Task LinkTransferAsync(int debitTransactionId, int creditTransactionId, int systemTransferTagId, string? memo = null, CancellationToken ct = default);
 
     Task UnlinkTransferAsync(int transactionId, CancellationToken ct = default);
 
@@ -48,4 +48,6 @@ public interface ITransactionReviewOrchestrator
     Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default);
 
     Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(IReadOnlyList<int> parentIds, CancellationToken ct = default);
+
+    Task<IReadOnlyList<Transaction>> GetTransactionsByIdsAsync(IReadOnlyList<int> ids, CancellationToken ct = default);
 }

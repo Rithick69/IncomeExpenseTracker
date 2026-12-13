@@ -51,7 +51,7 @@
                 </Border>
 
                 <!-- Modal Body -->
-                <StackPanel Spacing="16" Margin="24,20">
+                <StackPanel Spacing="16" Margin="24,20" IsVisible="{Binding !IsTransferConfigMode}">
 
                     <TextBlock Text="{DynamicResource Locale_Ledger_BulkModal_Description}"
                                Foreground="{DynamicResource TextSecondary}"
@@ -131,6 +131,59 @@
                     </Border>
                 </StackPanel>
 
+                <!-- Transfer Link Configuration Body (PASTE RIGHT HERE, BETWEEN MODAL BODY AND MODAL FOOTER) -->
+                <StackPanel Spacing="16"
+                            Margin="24,20"
+                            IsVisible="{Binding IsTransferConfigMode}">
+                    <Border Background="{DynamicResource BackgroundPrimary}"
+                            BorderBrush="{DynamicResource AccentIndigo}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="12,10">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{DynamicResource Locale_Ledger_BulkModal_TransferConfigTitle}"
+                                       FontWeight="SemiBold"
+                                       FontSize="13"
+                                       Foreground="{DynamicResource TextPrimary}" />
+                            <TextBlock Text="{Binding TransferPairSummary}"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondary}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Optional Custom Tag (Falls back to "Transfer" if left blank) -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{DynamicResource Locale_Ledger_TransferTag_Label}"
+                                   Classes="FormLabel" />
+                        <AutoCompleteBox Text="{Binding TransferTag}"
+                                         ItemsSource="{Binding AvailableTags}"
+                                         Classes.Error="{Binding HasTransferTagError}"
+                                         FilterMode="Contains"
+                                         MinimumPrefixLength="0"
+                                         Watermark="{DynamicResource Locale_Ledger_TransferTag_FallbackPlaceholder}"
+                                         HorizontalAlignment="Stretch" />
+                        <TextBlock Text="{Binding TransferTagError}"
+                                   Classes="ErrorText"
+                                   IsVisible="{Binding HasTransferTagError}" />
+                    </StackPanel>
+
+                    <!-- Optional Shared Transfer Memo -->
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{DynamicResource Locale_Ledger_Panel_Memo_Label}"
+                                   Classes="FormLabel" />
+                        <TextBox Text="{Binding TransferMemo}"
+                                 Classes.Error="{Binding HasTransferMemoError}"
+                                 Watermark="{DynamicResource Locale_Ledger_Panel_Memo_Placeholder}"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 Height="64" />
+                        <TextBlock Text="{Binding TransferMemoError}"
+                                   Classes="ErrorText"
+                                   IsVisible="{Binding HasTransferMemoError}" />
+                    </StackPanel>
+                </StackPanel>
+
                 <!-- Modal Footer -->
                 <Border Background="{DynamicResource BackgroundSecondary}"
                         BorderBrush="{DynamicResource BorderSubtle}"
@@ -147,13 +200,30 @@
                                 Content="{DynamicResource Locale_Ledger_Panel_Cancel_Button}"
                                 Classes="Secondary"
                                 Command="{Binding CloseBulkActionsModalCommand}"
+                                IsVisible="{Binding !IsTransferConfigMode}"
                                 Margin="0,0,10,0" />
 
                         <Button Grid.Column="3"
                                 Content="{DynamicResource Locale_Ledger_BulkApply_Button}"
                                 Classes="Primary"
                                 Command="{Binding ApplyBulkChangesCommand}"
+                                IsVisible="{Binding !IsTransferConfigMode}"
                                 IsEnabled="{Binding CanApplyBulkChanges}" />
+
+                        <!-- Transfer Config Footer Buttons -->
+                        <Button Grid.Column="2"
+                                Content="{DynamicResource Locale_Ledger_TransferConfig_BackButton}"
+                                Classes="Secondary"
+                                Command="{Binding BackFromTransferConfigCommand}"
+                                IsVisible="{Binding IsTransferConfigMode}"
+                                Margin="0,0,10,0" />
+
+                        <Button Grid.Column="3"
+                                Content="{DynamicResource Locale_Ledger_StageTransfer_Button}"
+                                Classes="Primary"
+                                Command="{Binding ConfirmLinkTransferCommand}"
+                                IsVisible="{Binding IsTransferConfigMode}"
+                                IsEnabled="{Binding CanConfirmTransferLink}" />
                     </Grid>
                 </Border>
             </StackPanel>

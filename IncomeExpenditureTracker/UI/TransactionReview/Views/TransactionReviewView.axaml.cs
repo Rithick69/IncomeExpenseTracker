@@ -75,8 +75,8 @@ public partial class TransactionReviewView : UserControl
     {
         if (e.Row.DataContext is TransactionRowViewModel row)
         {
-            e.Row.Classes.Set("SplitChild", row.IsSplitChild);
-            e.Row.Classes.Set("LastSplitChild", row.IsLastSplitChild);
+            e.Row.Classes.Set("SplitChild", row.IsChildRow);
+            e.Row.Classes.Set("LastSplitChild", row.IsLastChildRow);
         }
     }
 
@@ -222,6 +222,17 @@ public partial class TransactionReviewView : UserControl
             return;
 
         var selectedTransaction = dataGrid.SelectedItem as TransactionRowViewModel;
+
+        if (selectedTransaction == null)
+            return;
+
+        // Double-tapping a synthetic Transfer Header expands/collapses its legs instead of opening the Edit Panel.
+        if (selectedTransaction.IsVirtualGroupHeader)
+        {
+            selectedTransaction.ToggleExpandedCommand.Execute(null);
+            return;
+        }
+
         if (DataContext is not TransactionReviewViewModel viewModel)
             return;
 

@@ -22,7 +22,7 @@ public partial class BulkActionsViewModel : ObservableObject
     private readonly Func<int, bool> _hasConflictingStagedOp;
     private readonly Func<int, bool> _hasAnyStagedOp;
     private readonly Action<IReadOnlyList<TransactionRowViewModel>, string?, string?> _onStageBulkEdit;
-    private readonly Action<TransactionRowViewModel, TransactionRowViewModel> _onStageLinkTransfer;
+    private readonly Action<TransactionRowViewModel, TransactionRowViewModel, string, string?> _onStageLinkTransfer;
     private readonly Action _onCancelSelection;
 
     // Shared AutoCompleteBox lists provided by the parent coordinator
@@ -74,6 +74,36 @@ public partial class BulkActionsViewModel : ObservableObject
         !HasBulkPayeeError &&
         (!string.IsNullOrWhiteSpace(BulkTag) || !string.IsNullOrWhiteSpace(BulkPayee));
 
+    // Inline Transfer Link configuration step (shown after validating 2 selected rows)
+    [ObservableProperty] private bool _isTransferConfigMode = false;
+    [ObservableProperty] private string _transferTag = string.Empty;
+    [ObservableProperty] private string _transferMemo = string.Empty;
+    [ObservableProperty] private string _transferPairSummary = string.Empty;
+
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasTransferTagError))] private string? _transferTagError;
+    [ObservableProperty][NotifyPropertyChangedFor(nameof(HasTransferMemoError))] private string? _transferMemoError;
+
+    public bool HasTransferTagError => !string.IsNullOrEmpty(TransferTagError);
+    public bool HasTransferMemoError => !string.IsNullOrEmpty(TransferMemoError);
+    public bool CanConfirmTransferLink => !HasTransferTagError && !HasTransferMemoError;
+
+    private TransactionRowViewModel? _pendingDebitLeg;
+    private TransactionRowViewModel? _pendingCreditLeg;
+
+    partial void OnTransferTagChanged(string value) => ValidateTransferInputs();
+    partial void OnTransferMemoChanged(string value) => ValidateTransferInputs();
+
+    private bool ValidateTransferInputs()
+    {
+        var tagRes = InputValidator.ValidateTaxonomyName(TransferTag, "Tag", isRequired: false);
+        var memoRes = InputValidator.ValidateText(TransferMemo, "Memo", isRequired: false, maxLength: 300, allowNewlines: true);
+
+        TransferTagError = tagRes.ErrorMessage;
+        TransferMemoError = memoRes.ErrorMessage;
+        OnPropertyChanged(nameof(CanConfirmTransferLink));
+        return tagRes.IsValid && memoRes.IsValid;
+    }
+
     // =========================================================================
     // CONSTRUCTOR
     // =========================================================================
@@ -86,7 +116,7 @@ public partial class BulkActionsViewModel : ObservableObject
         Func<int, bool> hasConflictingStagedOp,
         Func<int, bool> hasAnyStagedOp,
         Action<IReadOnlyList<TransactionRowViewModel>, string?, string?> onStageBulkEdit,
-        Action<TransactionRowViewModel, TransactionRowViewModel> onStageLinkTransfer,
+        Action<TransactionRowViewModel, TransactionRowViewModel, string, string?> onStageLinkTransfer,
         Action onCancelSelection)
     {
         _broker = broker ?? throw new ArgumentNullException(nameof(broker));
@@ -109,10 +139,14 @@ public partial class BulkActionsViewModel : ObservableObject
 
     public void ResetInputsAndClose()
     {
-        BulkTag = string.Empty;
-        BulkPayee = string.Empty;
-        BulkTagError = null;
-        BulkPayeeError = null;
+        IsTransferConfigMode = false;
+        TransferTag = string.Empty;
+        TransferMemo = string.Empty;
+        TransferPairSummary = string.Empty;
+        TransferTagError = null;
+        TransferMemoError = null;
+        _pendingDebitLeg = null;
+        _pendingCreditLeg = null;
         ConflictWarningText = null;
         IsBulkActionsModalVisible = false;
     }
@@ -215,6 +249,7 @@ public partial class BulkActionsViewModel : ObservableObject
     [RelayCommand]
     private void CloseBulkActionsModal()
     {
+        IsTransferConfigMode = false;
         IsBulkActionsModalVisible = false;
     }
 
@@ -361,7 +396,42 @@ public partial class BulkActionsViewModel : ObservableObject
             return;
         }
 
-        _onStageLinkTransfer(debitTx, creditTx);
+        // _onStageLinkTransfer(debitTx, creditTx, TransferTag, TransferMemo);
+
+        _pendingDebitLeg = debitTx;
+        _pendingCreditLeg = creditTx;
+        TransferTag = string.Empty;
+        TransferMemo = string.Empty;
+        TransferTagError = null;
+        TransferMemoError = null;
+        TransferPairSummary = $"{debitTx.AccountName} → {creditTx.AccountName} ({debitTx.Debit:N2})";
+        IsTransferConfigMode = true;
+
+        // _broker.Send(new ToastNotificationMessage("Transfer link staged. Click 'Review Edits' to commit.", NotificationType.Success));
+
+        // ResetInputsAndClose();
+        // _onCancelSelection();
+    }
+
+    [RelayCommand]
+    private void BackFromTransferConfig()
+    {
+        IsTransferConfigMode = false;
+        _pendingDebitLeg = null;
+        _pendingCreditLeg = null;
+    }
+
+    [RelayCommand]
+    private void ConfirmLinkTransfer()
+    {
+        if (_pendingDebitLeg == null || _pendingCreditLeg == null) return;
+        if (!ValidateTransferInputs()) return;
+
+        // Fall back to "Transfer" if the user leaves the Tag blank.
+        var effectiveTag = string.IsNullOrWhiteSpace(TransferTag) ? "Transfer" : TransferTag.Trim();
+        var effectiveMemo = string.IsNullOrWhiteSpace(TransferMemo) ? null : TransferMemo.Trim();
+
+        _onStageLinkTransfer(_pendingDebitLeg, _pendingCreditLeg, effectiveTag, effectiveMemo);
         _broker.Send(new ToastNotificationMessage("Transfer link staged. Click 'Review Edits' to commit.", NotificationType.Success));
 
         ResetInputsAndClose();

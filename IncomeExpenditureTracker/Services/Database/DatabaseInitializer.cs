@@ -411,6 +411,16 @@ public class DatabaseInitializer : IDatabaseInitializer
             }, CancellationToken.None);
 
             _logger.LogInformation("Database schema initialization and baseline seeding completed successfully.");
+
+#if DEBUG
+            // Temporary Debug-only helper: seeds 1 Debit + 1 Credit (500.00 each across 2 accounts)
+            // so you can test Link Transfer, Expand/Collapse, and Unlink Transfer in the live UI.
+            // Safe to comment out once transfer QA is complete.
+            await _database.ExecuteWithRetryAsync(async (connection, cancelToken) =>
+            {
+                await SeedTransferTestPairAsync(connection);
+            }, CancellationToken.None);
+#endif
         }
         catch (Exception ex)
         {
@@ -418,4 +428,67 @@ public class DatabaseInitializer : IDatabaseInitializer
             throw;
         }
     }
+
+#if DEBUG
+    private static async Task SeedTransferTestPairAsync(System.Data.IDbConnection connection)
+    {
+        // Ensure at least 2 distinct accounts exist so same-account transfer validation passes.
+        var accountIds = (await connection.QueryAsync<int>(
+            "SELECT Id FROM Accounts ORDER BY Id ASC LIMIT 2;")).ToList();
+
+        if (accountIds.Count < 2)
+        {
+            await connection.ExecuteAsync(@"
+                INSERT OR IGNORE INTO Entities (Name, Country) VALUES ('Debug Test Bank', 'IN');");
+
+            var entityId = await connection.ExecuteScalarAsync<int>(
+                "SELECT Id FROM Entities WHERE Name = 'Debug Test Bank';");
+
+            if (accountIds.Count == 0)
+            {
+                await connection.ExecuteAsync(@"
+                    INSERT OR IGNORE INTO Accounts (AccountNumber, EntityId, EntityName, AccountType, Currency)
+                    VALUES ('99990001', @EntityId, 'Debug Test Bank', 'Savings', 'INR');",
+                    new { EntityId = entityId });
+            }
+
+            await connection.ExecuteAsync(@"
+                INSERT OR IGNORE INTO Accounts (AccountNumber, EntityId, EntityName, AccountType, Currency)
+                VALUES ('99990002', @EntityId, 'Debug Test Bank', 'Savings', 'INR');",
+                new { EntityId = entityId });
+
+            accountIds = (await connection.QueryAsync<int>(
+                "SELECT Id FROM Accounts ORDER BY Id ASC LIMIT 2;")).ToList();
+        }
+
+        if (accountIds.Count < 2) return;
+
+        // Seed 1 Debit on Account 1 and 1 matching Credit on Account 2 (500.00 each).
+        // INSERT OR IGNORE on TransactionHash guarantees idempotency across app restarts.
+        const string seedTransferSql = @"
+            INSERT OR IGNORE INTO Transactions
+            (
+                Date, AccountId, Description, Source, Credit, Debit,
+                TagId, TransactionHash, ReviewStatus, RawAmountText, Memo
+            )
+            VALUES
+            (
+                @Date, @DebitAccountId,
+                'DEBUG TEST TRANSFER OUT TO SAVINGS 0002', 'DEBUG TRANSFER OUT',
+                0, 500.00, 999, 'DEV_SEED_TRANSFER_DR_1', 0, 'Dr: 500.00', 'Debug transfer test (Debit leg)'
+            ),
+            (
+                @Date, @CreditAccountId,
+                'DEBUG TEST TRANSFER IN FROM ACCOUNT 0001', 'DEBUG TRANSFER IN',
+                500.00, 0, 999, 'DEV_SEED_TRANSFER_CR_1', 4, 'Cr: 500.00', 'Debug transfer test (Credit leg)'
+            );";
+
+        await connection.ExecuteAsync(seedTransferSql, new
+        {
+            Date = DateTime.Today.ToString("yyyy-MM-dd"),
+            DebitAccountId = accountIds[0],
+            CreditAccountId = accountIds[1]
+        });
+    }
+#endif
 }

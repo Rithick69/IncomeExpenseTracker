@@ -387,20 +387,29 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
             return;
         }
 
-        decimal parsedDebit = InputValidator.ValidateDecimal(EditDebitText, "Debit", isRequired: false).Value;
-        decimal parsedCredit = InputValidator.ValidateDecimal(EditCreditText, "Credit", isRequired: false).Value;
+        decimal parsedDebit = CanEditAmounts
+            ? InputValidator.ValidateDecimal(EditDebitText, "Debit", isRequired: false, min: 0m, maxDecimalPlaces: 2, allowZero: true).Value
+            : SelectedTransaction.Debit;
+        decimal parsedCredit = CanEditAmounts
+            ? InputValidator.ValidateDecimal(EditCreditText, "Credit", isRequired: false, min: 0m, maxDecimalPlaces: 2, allowZero: true).Value
+            : SelectedTransaction.Credit;
+        DateTime finalDate = CanEditDate ? EditDate!.Value.DateTime : SelectedTransaction.Date;
+
         string sanitizedPayee = InputValidator.ValidateTaxonomyName(EditPayee, "Payee", isRequired: false).Value;
         string sanitizedTag = InputValidator.ValidateTaxonomyName(EditTag, "Tag", isRequired: false).Value;
+        string? finalTag = CanEditTag
+            ? (string.IsNullOrEmpty(sanitizedTag) ? null : sanitizedTag)
+            : SelectedTransaction.TagName;
         string sanitizedMemo = InputValidator.ValidateText(EditMemo, "Memo", isRequired: false, maxLength: 300, allowNewlines: true).Value;
 
         decimal originalDebit = SelectedTransaction.Debit;
         decimal originalCredit = SelectedTransaction.Credit;
 
-        SelectedTransaction.Date = EditDate!.Value.DateTime;
+        SelectedTransaction.Date = finalDate;
         SelectedTransaction.Debit = parsedDebit;
         SelectedTransaction.Credit = parsedCredit;
         SelectedTransaction.PayeeName = string.IsNullOrEmpty(sanitizedPayee) ? null : sanitizedPayee;
-        SelectedTransaction.TagName = string.IsNullOrEmpty(sanitizedTag) ? null : sanitizedTag;
+        SelectedTransaction.TagName = finalTag;
         SelectedTransaction.Memo = string.IsNullOrEmpty(sanitizedMemo) ? null : sanitizedMemo;
 
         // Deterministically recalculate ReviewStatus (matching backend TransactionService):
@@ -520,57 +529,72 @@ public partial class TransactionEditPanelViewModel : ObservableObject, IDisposab
             return false;
         }
 
-        var dateRes = InputValidator.ValidateDate(EditDate, "Date", isRequired: true, maxDate: DateTimeOffset.Now.AddDays(1));
-        var debitRes = InputValidator.ValidateDecimal(EditDebitText, "Debit", isRequired: false, min: 0m, maxDecimalPlaces: 2);
-        var creditRes = InputValidator.ValidateDecimal(EditCreditText, "Credit", isRequired: false, min: 0m, maxDecimalPlaces: 2);
-        var payeeRes = InputValidator.ValidateTaxonomyName(EditPayee, "Payee", isRequired: false);
-        var tagRes = InputValidator.ValidateTaxonomyName(EditTag, "Tag", isRequired: false);
-        var memoRes = InputValidator.ValidateText(EditMemo, "Memo", isRequired: false, maxLength: 300, allowNewlines: true);
-
-        EditDateError = dateRes.ErrorMessage;
-        EditDebitError = debitRes.ErrorMessage;
-        EditCreditError = creditRes.ErrorMessage;
-        EditPayeeError = payeeRes.ErrorMessage;
-        EditTagError = tagRes.ErrorMessage;
-        EditMemoError = memoRes.ErrorMessage;
-
-        if (debitRes.IsValid && creditRes.IsValid)
+        // Skip validation on fields that are structurally locked (Split Parents/Children & Linked Transfers)
+        // so disabled 0.00 inputs never raise false "must be greater than 0" errors.
+        bool dateValid = true;
+        if (CanEditDate)
         {
-            var pairRes = InputValidator.ValidateDebitCreditPair(debitRes.Value, creditRes.Value, requireNonZero: true);
-            if (!pairRes.IsValid)
+            var dateRes = InputValidator.ValidateDate(EditDate, "Date", isRequired: true, maxDate: DateTimeOffset.Now.AddDays(1));
+            EditDateError = dateRes.ErrorMessage;
+            dateValid = dateRes.IsValid;
+        }
+        else
+        {
+            EditDateError = null;
+        }
+
+        bool amountsValid = true;
+        if (CanEditAmounts)
+        {
+            var debitRes = InputValidator.ValidateDecimal(EditDebitText, "Debit", isRequired: false, min: 0m, maxDecimalPlaces: 2, allowZero: true);
+            var creditRes = InputValidator.ValidateDecimal(EditCreditText, "Credit", isRequired: false, min: 0m, maxDecimalPlaces: 2, allowZero: true);
+
+            EditDebitError = debitRes.ErrorMessage;
+            EditCreditError = creditRes.ErrorMessage;
+
+            if (debitRes.IsValid && creditRes.IsValid)
             {
-                EditAmountPairError = pairRes.ErrorMessage;
-            }
-            else if ((SelectedTransaction.IsSplitParent || SelectedTransaction.IsSplitChild) &&
-                     (debitRes.Value != SelectedTransaction.Debit ||
-                      creditRes.Value != SelectedTransaction.Credit ||
-                      (EditDate.HasValue && EditDate.Value.Date != SelectedTransaction.Date.Date)))
-            {
-                EditAmountPairError = "Date and amounts are locked on split transactions. Stage a Revert Split to re-allocate.";
-            }
-            else if (SelectedTransaction.IsTransfer &&
-                     (debitRes.Value != SelectedTransaction.Debit || creditRes.Value != SelectedTransaction.Credit))
-            {
-                EditAmountPairError = "Amounts are locked on linked transfers. Stage an Unlink Transfer first.";
+                var pairRes = InputValidator.ValidateDebitCreditPair(debitRes.Value, creditRes.Value, requireNonZero: true);
+                EditAmountPairError = pairRes.IsValid ? null : pairRes.ErrorMessage;
             }
             else
             {
                 EditAmountPairError = null;
             }
+
+            amountsValid = debitRes.IsValid && creditRes.IsValid && !HasEditAmountPairError;
         }
         else
         {
+            EditDebitError = null;
+            EditCreditError = null;
             EditAmountPairError = null;
         }
 
+        var payeeRes = InputValidator.ValidateTaxonomyName(EditPayee, "Payee", isRequired: false);
+        EditPayeeError = payeeRes.ErrorMessage;
+
+        bool tagValid = true;
+        if (CanEditTag)
+        {
+            var tagRes = InputValidator.ValidateTaxonomyName(EditTag, "Tag", isRequired: false);
+            EditTagError = tagRes.ErrorMessage;
+            tagValid = tagRes.IsValid;
+        }
+        else
+        {
+            EditTagError = null;
+        }
+
+        var memoRes = InputValidator.ValidateText(EditMemo, "Memo", isRequired: false, maxLength: 300, allowNewlines: true);
+        EditMemoError = memoRes.ErrorMessage;
+
         CanStageUpdates = HasUnsavedDetailsChanges &&
-                        dateRes.IsValid &&
-                        debitRes.IsValid &&
-                        creditRes.IsValid &&
-                        !HasEditAmountPairError &&
-                        payeeRes.IsValid &&
-                        tagRes.IsValid &&
-                        memoRes.IsValid;
+                          dateValid &&
+                          amountsValid &&
+                          payeeRes.IsValid &&
+                          tagValid &&
+                          memoRes.IsValid;
 
         return CanStageUpdates;
     }

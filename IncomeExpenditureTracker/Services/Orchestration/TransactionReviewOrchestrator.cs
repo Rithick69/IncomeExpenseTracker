@@ -133,9 +133,9 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
                 }
 
                 // 5. Staged Transfer Links (same-account, split, critical-error, and math guards enforced)
-                foreach (var (debitId, creditId, transferTagId) in request.Transfers)
+                foreach (var (debitId, creditId, transferTagId, memo) in request.Transfers)
                 {
-                    await _transactionService.LinkTransferAsync(debitId, creditId, transferTagId, conn, tx, cancelToken);
+                    await _transactionService.LinkTransferAsync(debitId, creditId, transferTagId, memo, conn, tx, cancelToken);
                 }
             }, ct);
 
@@ -218,11 +218,11 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
         }
     }
 
-    public async Task LinkTransferAsync(int debitTransactionId, int creditTransactionId, int systemTransferTagId, CancellationToken ct = default)
+    public async Task LinkTransferAsync(int debitTransactionId, int creditTransactionId, int systemTransferTagId, string? memo = null, CancellationToken ct = default)
     {
         try
         {
-            await _transactionService.LinkTransferAsync(debitTransactionId, creditTransactionId, systemTransferTagId, conn: null, tx: null, ct);
+            await _transactionService.LinkTransferAsync(debitTransactionId, creditTransactionId, systemTransferTagId, memo, conn: null, tx: null, ct);
             _logger.LogInformation("Successfully linked Debit {DebitId} and Credit {CreditId} as a transfer.", debitTransactionId, creditTransactionId);
             _broker.Send(new ToastNotificationMessage("Transactions successfully linked as a Transfer.", NotificationType.Success));
             _broker.Send(new BatchUpdateCompletedMessage(2));
@@ -261,6 +261,24 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
                 DomainEntity.Transaction,
                 CrudOperation.Update,
                 "Locale_Error_Link_Transfer"));
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<Transaction>> GetTransactionsByIdsAsync(IReadOnlyList<int> ids, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _transactionService.GetTransactionsByIdsAsync(ids, conn: null, tx: null, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load transactions by IDs ({Count} requested).", ids?.Count ?? 0);
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Transaction,
+                CrudOperation.Read,
+                "Locale_Error_Read_Transaction"));
             throw;
         }
     }

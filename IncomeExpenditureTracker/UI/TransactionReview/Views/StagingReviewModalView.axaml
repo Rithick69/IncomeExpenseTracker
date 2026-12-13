@@ -68,9 +68,8 @@
                                Margin="0,0,0,12" />
 
                     <DataGrid Grid.Row="1"
-                              ItemsSource="{Binding StagedCorrections}"
+                              ItemsSource="{Binding DisplayRows}"
                               AutoGenerateColumns="False"
-                              RowDetailsVisibilityMode="Visible"
                               IsReadOnly="True"
                               GridLinesVisibility="All"
                               HorizontalGridLinesBrush="{DynamicResource BorderSubtle}"
@@ -80,75 +79,31 @@
                               CanUserResizeColumns="True"
                               HorizontalScrollBarVisibility="Auto"
                               VerticalScrollBarVisibility="Auto"
+                              LoadingRow="OnGridLoadingRow"
+                              UnloadingRow="OnGridUnloadingRow"
                               FontFeatures="tnum">
 
-                        <!-- Nested Child Breakdown for Staged Split Rows -->
-                        <DataGrid.RowDetailsTemplate>
-                            <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
-                                <Border IsVisible="{Binding HasSplitPreviewLines}"
-                                        Background="{DynamicResource BackgroundPrimary}"
-                                        BorderBrush="{DynamicResource AccentIndigo}"
-                                        BorderThickness="3,0,0,0"
-                                        Padding="24,8,16,8">
-                                    <ItemsControl ItemsSource="{Binding SplitPreviewLines}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="vm:StagedSplitChildPreview">
-                                                <Grid ColumnDefinitions="160,*,140,140,120,120,100"
-                                                      Margin="0,3">
-                                                    <TextBlock Grid.Column="0"
-                                                               Text="{Binding LineLabel}"
-                                                               FontWeight="SemiBold"
-                                                               FontSize="12"
-                                                               Foreground="{DynamicResource AccentIndigoHover}"
-                                                               VerticalAlignment="Center" />
-
-                                                    <TextBlock Grid.Column="2"
-                                                               Text="{Binding PayeeDisplay}"
-                                                               FontSize="12"
-                                                               Foreground="{DynamicResource TextPrimary}"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Margin="8,0"
-                                                               VerticalAlignment="Center" />
-
-                                                    <TextBlock Grid.Column="3"
-                                                               Text="{Binding TagDisplay}"
-                                                               FontSize="12"
-                                                               Foreground="{DynamicResource TextPrimary}"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               Margin="8,0"
-                                                               VerticalAlignment="Center" />
-
-                                                    <TextBlock Grid.Column="4"
-                                                               Text="{Binding Debit, StringFormat='{}{0:N2}'}"
-                                                               FontSize="12"
-                                                               HorizontalAlignment="Right"
-                                                               Foreground="{DynamicResource TextDanger}"
-                                                               FontFeatures="tnum"
-                                                               Margin="0,0,12,0"
-                                                               VerticalAlignment="Center" />
-
-                                                    <TextBlock Grid.Column="5"
-                                                               Text="{Binding Credit, StringFormat='{}{0:N2}'}"
-                                                               FontSize="12"
-                                                               HorizontalAlignment="Right"
-                                                               Foreground="{DynamicResource AccentSuccess}"
-                                                               FontFeatures="tnum"
-                                                               Margin="0,0,12,0"
-                                                               VerticalAlignment="Center" />
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </Border>
-                            </DataTemplate>
-                        </DataGrid.RowDetailsTemplate>
-
                         <DataGrid.Columns>
-                            <!-- Staged Action Type -->
-                            <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_ActionType}"
-                                                Binding="{Binding ActionSummary, DataType=vm:TransactionCorrectionRowViewModel}"
-                                                Width="160"
-                                                MinWidth="120" />
+                            <!-- Staged Action Type (Indigo left rail on child preview rows) -->
+                            <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_StagingModal_ActionType}"
+                                                    Width="165"
+                                                    MinWidth="120">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
+                                        <Grid>
+                                            <Border Width="3"
+                                                    HorizontalAlignment="Left"
+                                                    Background="{DynamicResource AccentIndigo}"
+                                                    IsVisible="{Binding IsChildPreviewRow}" />
+                                            <TextBlock Text="{Binding ActionSummary}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="10,0,8,0"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource TextPrimary}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
 
                             <!-- Date -->
                             <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Date}"
@@ -215,6 +170,7 @@
                                                 ToolTip.Tip="{DynamicResource Locale_Ledger_StagingModal_Discard}"
                                                 HorizontalAlignment="Center"
                                                 VerticalAlignment="Center"
+                                                IsVisible="{Binding !IsChildPreviewRow}"
                                                 FontSize="16" />
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
