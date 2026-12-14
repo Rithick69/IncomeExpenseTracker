@@ -126,6 +126,12 @@ public interface ITransactionService
         IDbTransaction? tx = null,
         CancellationToken ct = default);
 
+    Task<IReadOnlyList<Transaction>> GetChildrenByParentIdsAsync(
+        IReadOnlyList<int> parentIds,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
+        CancellationToken ct = default);
+
     /// <summary>
     /// Fetches specific transactions by their IDs in one batched query.
     /// Used to hydrate linked transfer counterparts that fall outside the current page or account filter.

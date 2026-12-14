@@ -50,4 +50,9 @@ public interface ITransactionReviewOrchestrator
     Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(IReadOnlyList<int> parentIds, CancellationToken ct = default);
 
     Task<IReadOnlyList<Transaction>> GetTransactionsByIdsAsync(IReadOnlyList<int> ids, CancellationToken ct = default);
+
+    Task<HydratedTransactionPageDto> GetHydratedPageAsync(
+        TransactionFilterArgs args,
+        IReadOnlyList<int>? selectedAccountIds = null,
+        CancellationToken ct = default);
 }

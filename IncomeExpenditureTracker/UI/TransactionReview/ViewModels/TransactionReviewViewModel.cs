@@ -9,6 +9,8 @@ using System.Threading.Tasks;
 using Avalonia.Collections;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
@@ -20,7 +22,7 @@ namespace IncomeExpenditureTracker.UI.TransactionReview;
 /// Lean coordinator ViewModel for the Hybrid Ledger screen.
 /// Composes focused child ViewModels for Zone 1 (FilterBar), Zone 3 (EditPanel),
 /// Zone 4A (BulkActions), Zone 4B (StagingViewModel), and ColumnVisibility,
-/// while owning pagination, DataGrid hydration, and loading/concurrency locks.
+/// while owning pagination, DataGrid hydration, and latest-request concurrency control.
 /// </summary>
 public partial class TransactionReviewViewModel : ViewModelBase
 {
@@ -30,22 +32,32 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private readonly ITransactionReviewOrchestrator _orchestrator;
     private readonly IMasterDataOrchestrator _masterDataOrchestrator;
+    private readonly ILogger<TransactionReviewViewModel> _logger;
 
+    private bool _isInitialized = false;
+    private bool _isDisposed = false;
     private bool _isUpdatingSelection = false;
     private bool _isBatchStaging = false;
+    private bool _isNavigatingPage = false;
+    private bool _isOverlayActive = false;
+
     private int _currentOffset = 0;
     private int _totalCount = 0;
-    private int _loadingOverlayCount = 0;
+    private long _latestRequestId = 0;
     private CancellationTokenSource? _refreshCts;
 
-    // Fast O(1) MasterData lookup dictionaries for mapping DB IDs to display names
+    // Tracks which parent IDs currently have their child rows inserted in _rawTransactions (O(1) expand/collapse).
+    private readonly HashSet<int> _expandedParentIds = new();
+
+    // Fast O(1) MasterData lookup dictionaries for mapping DB IDs to display names.
+    // Replaced atomically on reload so background Task.Run snapshots are thread-safe.
     private Dictionary<int, string> _accountNamesById = new();
     private Dictionary<int, string> _payeeNamesById = new();
     private Dictionary<int, string> _tagNamesById = new();
 
     // Shared AutoCompleteBox sources passed to EditPanel and BulkActions
-    public ObservableCollection<string> AvailablePayees { get; } = new();
-    public ObservableCollection<string> AvailableTags { get; } = new();
+    public RangeObservableCollection<string> AvailablePayees { get; } = new();
+    public RangeObservableCollection<string> AvailableTags { get; } = new();
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsNotBusy))]
@@ -57,26 +69,17 @@ public partial class TransactionReviewViewModel : ViewModelBase
     // 2. COMPOSED CHILD VIEWMODELS
     // =============================================================================
 
-    /// <summary>Zone 1: Collapsible search, date range, multi-select filters, sort, group, and balance pills.</summary>
     public LedgerFilterBarViewModel FilterBar { get; }
-
-    /// <summary>Zone 3: Slide-in 2-tab (Details | Split) edit panel with hard mutual-exclusion gates.</summary>
     public TransactionEditPanelViewModel EditPanel { get; }
-
-    /// <summary>Zone 4A: Floating Bulk Actions modal and Transfer Linking with conflict filtering.</summary>
     public BulkActionsViewModel BulkActions { get; }
-
-    /// <summary>Zone 4B: Full-screen atomic Checkout Cart modal.</summary>
     public StagingReviewModalViewModel StagingViewModel { get; }
-
-    /// <summary>Zone 2: Persisted column visibility and display order.</summary>
     public ColumnVisibilityViewModel ColumnVisibility { get; } = new();
 
     // =============================================================================
     // 3. ZONE 2: DATAGRID DATA SOURCE, SELECTION & PAGINATION
     // =============================================================================
 
-    private readonly ObservableCollection<TransactionRowViewModel> _rawTransactions = new();
+    private readonly RangeObservableCollection<TransactionRowViewModel> _rawTransactions = new();
 
     /// <summary>Grouped collection view bound directly to the Avalonia DataGrid.</summary>
     public DataGridCollectionView TransactionsView { get; }
@@ -99,6 +102,14 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     partial void OnSelectedPageSizeChanged(int value)
     {
+        if (!PageSizeOptions.Contains(value))
+        {
+            SelectedPageSize = 50;
+            return;
+        }
+
+        if (!_isInitialized) return;
+
         _currentOffset = 0;
         _ = RefreshGridAsync();
     }
@@ -113,7 +124,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
             int count = 0;
             foreach (var row in _rawTransactions)
             {
-                if (row.CanSelectRow) continue;
+                if (!row.CanSelectRow) continue;
                 row.IsSelected = value;
                 if (value) count++;
             }
@@ -132,11 +143,13 @@ public partial class TransactionReviewViewModel : ViewModelBase
     public TransactionReviewViewModel(
         ITransactionReviewOrchestrator orchestrator,
         IMasterDataOrchestrator masterDataOrchestrator,
-        IApplicationBroker broker)
+        IApplicationBroker broker,
+        ILogger<TransactionReviewViewModel>? logger = null)
         : base(broker)
     {
         _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
         _masterDataOrchestrator = masterDataOrchestrator ?? throw new ArgumentNullException(nameof(masterDataOrchestrator));
+        _logger = logger ?? NullLogger<TransactionReviewViewModel>.Instance;
 
         TransactionsView = new DataGridCollectionView(_rawTransactions);
 
@@ -150,10 +163,11 @@ public partial class TransactionReviewViewModel : ViewModelBase
         StagingViewModel.StagedCorrections.CollectionChanged += OnStagedCorrectionsChanged;
         StagedEditsCount = StagingViewModel.StagedCorrections.Count;
 
-        // Zone 1: Filter Bar (routes debounced search callbacks through ViewModelBase.RunOnUIThread)
+        // Zone 1: Filter Bar
         FilterBar = new LedgerFilterBarViewModel(
             onFiltersChanged: () =>
             {
+                if (!_isInitialized) return;
                 _currentOffset = 0;
                 _ = RefreshGridAsync();
             },
@@ -187,24 +201,24 @@ public partial class TransactionReviewViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Loads taxonomy dropdowns, initial Global Balance, and the first ledger page on screen open.
+    /// Loads taxonomy dropdowns and Global Balance concurrently, then hydrates the first page
+    /// under a single continuous loading overlay with zero flicker.
     /// </summary>
     private async Task InitializeAsync()
     {
-        ShowLoadingOverlay("Loading ledger...");
+        ShowOverlay("Loading ledger...");
         FilterBar.SetSuppressNotifications(true);
         try
         {
-            await LoadMasterDataAsync();
-            await RefreshGlobalBalanceAsync();
+            await Task.WhenAll(LoadMasterDataAsync(), RefreshGlobalBalanceAsync());
+            _isInitialized = true;
+            await RefreshGridCoreAsync(suppressOverlay: true);
         }
         finally
         {
             FilterBar.SetSuppressNotifications(false);
-            HideLoadingOverlay();
+            HideOverlay();
         }
-
-        await RefreshGridAsync();
     }
 
     private async Task HandleCommitCompletedAsync(bool taxonomyCreated)
@@ -246,40 +260,50 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
             await Task.WhenAll(accountsTask, payeesTask, tagsTask, batchesTask, entitiesTask);
 
-            // 1. Entities & Accounts ("Institution (Type) •••• 1234")
             var accounts = accountsTask.Result;
-            var entityNamesById = entitiesTask.Result.ToDictionary(e => e.Id, e => e.Name);
+            var entityNamesById = entitiesTask.Result
+                .GroupBy(e => e.Id)
+                .ToDictionary(g => g.Key, g => g.First().Name);
 
-            _accountNamesById = accounts.ToDictionary(
-                a => a.Id,
-                a => FormatAccountDisplay(a, entityNamesById));
+            var nextAccountNames = accounts
+                .GroupBy(a => a.Id)
+                .ToDictionary(g => g.Key, g => FormatAccountDisplay(g.First(), entityNamesById));
 
-            FilterBar.AccountFilter.SetOptions(accounts.Select(a => (a.Id, _accountNamesById[a.Id])));
-
-            // 2. Payees
             var payees = payeesTask.Result.OrderBy(p => p.Name).ToList();
-            _payeeNamesById = payees.ToDictionary(p => p.Id, p => p.Name);
+            var nextPayeeNames = payees
+                .GroupBy(p => p.Id)
+                .ToDictionary(g => g.Key, g => g.First().Name);
 
-            AvailablePayees.Clear();
-            foreach (var payee in payees) AvailablePayees.Add(payee.Name);
-            FilterBar.PayeeFilter.SetOptions(payees.Select(p => (p.Id, p.Name)));
-
-            // 3. Tags
             var tags = tagsTask.Result.OrderBy(t => t.Name).ToList();
-            _tagNamesById = tags.ToDictionary(t => t.Id, t => t.Name);
+            var nextTagNames = tags
+                .GroupBy(t => t.Id)
+                .ToDictionary(g => g.Key, g => g.First().Name);
 
-            AvailableTags.Clear();
-            foreach (var tag in tags) AvailableTags.Add(tag.Name);
-            FilterBar.TagFilter.SetOptions(tags.Select(t => (t.Id, t.Name)));
+            var batches = batchesTask.Result
+                .OrderByDescending(b => b.Id)
+                .Select(b => (b.Id, $"Batch #{b.Id} - {b.FileName}"))
+                .ToList();
 
-            // 4. Import Batches
-            var batches = batchesTask.Result;
-            FilterBar.BatchFilter.SetOptions(
-                batches.OrderByDescending(b => b.Id)
-                       .Select(b => (b.Id, $"Batch #{b.Id} - {b.FileName}")));
+            // Atomic reference swaps for thread-safe snapshots during Task.Run projection.
+            _accountNamesById = nextAccountNames;
+            _payeeNamesById = nextPayeeNames;
+            _tagNamesById = nextTagNames;
+
+            RunOnUIThread(() =>
+            {
+                if (_isDisposed) return;
+
+                FilterBar.AccountFilter.SetOptions(accounts.Select(a => (a.Id, nextAccountNames[a.Id])));
+                AvailablePayees.ReplaceAll(payees.Select(p => p.Name));
+                FilterBar.PayeeFilter.SetOptions(payees.Select(p => (p.Id, p.Name)));
+                AvailableTags.ReplaceAll(tags.Select(t => t.Name));
+                FilterBar.TagFilter.SetOptions(tags.Select(t => (t.Id, t.Name)));
+                FilterBar.BatchFilter.SetOptions(batches);
+            });
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _logger.LogError(ex, "Failed to load filter & taxonomy master data.");
             Broker.Send(new ToastNotificationMessage("Failed to load filter & taxonomy data.", NotificationType.Error));
         }
     }
@@ -288,12 +312,17 @@ public partial class TransactionReviewViewModel : ViewModelBase
     {
         try
         {
-            FilterBar.TotalGlobalBalance = await _orchestrator.GetTotalGlobalBalanceAsync(ct);
+            var balance = await _orchestrator.GetTotalGlobalBalanceAsync(ct);
+            RunOnUIThread(() =>
+            {
+                if (!_isDisposed)
+                    FilterBar.TotalGlobalBalance = balance;
+            });
         }
         catch (OperationCanceledException) { }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // Orchestrator already broadcasted CrudErrorMessage
+            _logger.LogError(ex, "Failed to refresh total global balance.");
         }
     }
 
@@ -302,188 +331,215 @@ public partial class TransactionReviewViewModel : ViewModelBase
     // =============================================================================
 
     [RelayCommand]
-    private Task RefreshGridAsync()
-    => RefreshGridCoreAsync(suppressOverlay: false);
+    private Task RefreshGridAsync() => RefreshGridCoreAsync(suppressOverlay: false);
 
-    private async Task RefreshGridCoreAsync(bool suppressOverlay = false)
+    private async Task<bool> RefreshGridCoreAsync(bool suppressOverlay = false)
     {
-        // Latest-wins cancellation: abort any older in-flight query when filters/search change rapidly.
-        _refreshCts?.Cancel();
-        _refreshCts?.Dispose();
-        _refreshCts = new CancellationTokenSource();
-        var ct = _refreshCts.Token;
+        if (_isDisposed) return false;
+
+        // Latest-request ownership: only the newest request can apply grid results or hide the overlay.
+        long requestId = Interlocked.Increment(ref _latestRequestId);
+
+        // Safe CTS handoff: cancel previous request without disposing it while it may still be in-flight.
+        var cts = new CancellationTokenSource();
+        var previousCts = Interlocked.Exchange(ref _refreshCts, cts);
+        try { previousCts?.Cancel(); } catch (ObjectDisposedException) { }
+        var ct = cts.Token;
 
         if (!suppressOverlay)
-            ShowLoadingOverlay("Refreshing transactions...");
+            ShowOverlay("Refreshing transactions...");
+
         try
         {
             var filters = FilterBar.BuildFilterArgs(SelectedPageSize, _currentOffset);
             var selectedAccountIds = FilterBar.AccountFilter.SelectedIds;
 
-            // Fetch grid page and conditional Selected Accounts balance concurrently.
-            // TotalGlobalBalance is NOT re-queried here because it only changes on commit or batch revert.
-            var gridTask = _orchestrator.GetTransactionsAsync(filters, ct);
-            var filteredBalanceTask = selectedAccountIds.Count > 0
-                ? _orchestrator.GetAccountsBalanceSumAsync(selectedAccountIds, ct)
-                : Task.FromResult(0m);
+            // Single orchestrator call: Stage 1 (page + filtered balance) & Stage 2 (unified Split + Transfer children).
+            var page = await _orchestrator.GetHydratedPageAsync(filters, selectedAccountIds, ct);
+            if (ct.IsCancellationRequested || requestId != Volatile.Read(ref _latestRequestId))
+                return false;
 
-            await Task.WhenAll(gridTask, filteredBalanceTask);
-            if (ct.IsCancellationRequested) return;
-
-            var result = gridTask.Result;
-            var items = result.Items.ToList();
-
-            // Hydrate split children for all Split Parents on this page in one batched SQL query.
-            var itemsById = items.ToDictionary(t => t.Id);
-
-            // 1. Collect IDs for batched hydration: Split Parents AND Transfer counterparts not on this page.
-            var splitParentIds = items
-                .Where(t => t.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent))
-                .Select(t => t.Id)
-                .ToList();
-
-            var missingTransferIds = items
-                .Where(t => t.LinkedTransactionId.HasValue && !itemsById.ContainsKey(t.LinkedTransactionId.Value))
-                .Select(t => t.LinkedTransactionId!.Value)
-                .Distinct()
-                .ToList();
-
-            // Fetch split children and missing transfer counterparts concurrently.
-            var splitChildrenTask = splitParentIds.Count > 0
-                ? _orchestrator.GetSplitChildrenByParentIdsAsync(splitParentIds, ct)
-                : Task.FromResult<IReadOnlyList<Transaction>>(Array.Empty<Transaction>());
-
-            var transferCounterpartsTask = missingTransferIds.Count > 0
-                ? _orchestrator.GetTransactionsByIdsAsync(missingTransferIds, ct)
-                : Task.FromResult<IReadOnlyList<Transaction>>(Array.Empty<Transaction>());
-
-            await Task.WhenAll(splitChildrenTask, transferCounterpartsTask);
-            if (ct.IsCancellationRequested) return;
-
-            var childrenByParentId = splitChildrenTask.Result
-                .Where(c => c.ParentTransactionId.HasValue)
-                .GroupBy(c => c.ParentTransactionId!.Value)
-                .ToDictionary(g => g.Key, g => g.ToList());
-
-            var counterpartsById = transferCounterpartsTask.Result.ToDictionary(t => t.Id);
-
-            _totalCount = result.TotalCount;
-            FilterBar.FilteredAccountBalance = filteredBalanceTask.Result;
-            FilterBar.NotifySelectionStates();
+            // Capture immutable snapshots so off-thread ViewModel construction never races UI state.
+            var accountNamesSnapshot = _accountNamesById;
+            var payeeNamesSnapshot = _payeeNamesById;
+            var tagNamesSnapshot = _tagNamesById;
+            var stagedIdsSnapshot = StagingViewModel.GetAffectedTransactionIdsSnapshot();
+            var stagedEditsSnapshot = StagingViewModel.GetStagedEditsSnapshot();
 
             bool autoExpandSplits = FilterBar.HasChildLevelFilters;
             bool autoExpandTransfers = FilterBar.SelectedTypeFilter == "Transfers" ||
                                        FilterBar.HasChildLevelFilters ||
                                        FilterBar.HasFilteredAccounts;
 
-            var stagedIds = CollectStagedTransactionIds();
-            var stagedEditsById = StagingViewModel.StagedCorrections
-                .Where(c => c.OperationType == StagedOperationType.Edit)
-                .ToDictionary(c => (int)c.TransactionId);
+            // Off-thread ViewModel projection: keeps Avalonia UI thread free of mapping/allocation work.
+            var projection = await Task.Run(() =>
+                BuildDisplayRows(
+                    page.Items,
+                    accountNamesSnapshot,
+                    payeeNamesSnapshot,
+                    tagNamesSnapshot,
+                    stagedIdsSnapshot,
+                    stagedEditsSnapshot,
+                    autoExpandSplits,
+                    autoExpandTransfers,
+                    ct), ct);
 
-            foreach (var oldRow in _rawTransactions)
-                oldRow.PropertyChanged -= OnTransactionRowPropertyChanged;
+            if (ct.IsCancellationRequested || requestId != Volatile.Read(ref _latestRequestId))
+                return false;
 
-            _rawTransactions.Clear();
-
-            _isUpdatingSelection = true;
-            IsAllSelected = false;
-            BulkActions.UpdateSelectionCount(0);
-            _isUpdatingSelection = false;
-
-            // Tracks transfer legs already paired into a visual header so a pair never renders twice.
-            var consumedTransferIds = new HashSet<int>();
-
-            foreach (var txn in items)
+            RunOnUIThread(() =>
             {
-                if (consumedTransferIds.Contains(txn.Id))
-                    continue;
+                if (_isDisposed || requestId != Volatile.Read(ref _latestRequestId))
+                    return;
 
-                // CASE A: Linked Transfer Pair -> wrap both real legs under one visual Transfer Group Header.
-                if (txn.LinkedTransactionId.HasValue)
+                _totalCount = page.TotalCount;
+                FilterBar.FilteredAccountBalance = page.FilteredAccountBalance;
+                FilterBar.NotifySelectionStates();
+
+                UnsubscribeAllRows();
+                _expandedParentIds.Clear();
+
+                foreach (var row in projection.AllSubscribedRows)
+                    row.PropertyChanged += OnTransactionRowPropertyChanged;
+
+                foreach (var expandedId in projection.ExpandedParentIds)
+                    _expandedParentIds.Add(expandedId);
+
+                _isUpdatingSelection = true;
+                try
                 {
-                    Transaction? counterpart = null;
-                    if (!itemsById.TryGetValue(txn.LinkedTransactionId.Value, out counterpart))
-                    {
-                        counterpartsById.TryGetValue(txn.LinkedTransactionId.Value, out counterpart);
-                    }
-
-                    if (counterpart != null)
-                    {
-                        consumedTransferIds.Add(txn.Id);
-                        consumedTransferIds.Add(counterpart.Id);
-
-                        // Order Debit leg first, Credit leg second.
-                        var (debitEntity, creditEntity) = txn.Debit > 0m ? (txn, counterpart) : (counterpart, txn);
-
-                        var debitRow = MapToRowViewModel(debitEntity, ResolveAccountName(debitEntity.AccountId), stagedIds, stagedEditsById);
-                        var creditRow = MapToRowViewModel(creditEntity, ResolveAccountName(creditEntity.AccountId), stagedIds, stagedEditsById);
-
-                        var transferHeader = TransactionRowViewModel.CreateTransferGroupHeader(debitRow, creditRow);
-                        transferHeader.IsExpanded = autoExpandTransfers;
-                        transferHeader.PropertyChanged += OnTransactionRowPropertyChanged;
-
-                        _rawTransactions.Add(transferHeader);
-
-                        if (transferHeader.IsExpanded)
-                        {
-                            foreach (var leg in transferHeader.ChildRows)
-                                _rawTransactions.Add(leg);
-                        }
-
-                        continue;
-                    }
+                    IsAllSelected = false;
+                    BulkActions.UpdateSelectionCount(0);
+                }
+                finally
+                {
+                    _isUpdatingSelection = false;
                 }
 
-                // CASE B: Standard Transaction or Split Parent
-                var accountName = ResolveAccountName(txn.AccountId);
-                var row = MapToRowViewModel(txn, accountName, stagedIds, stagedEditsById);
-
-                if (childrenByParentId.TryGetValue(row.Id, out var childEntities))
+                // Single batched UI swap (one Reset notification instead of 50-200+ Add events).
+                using (TransactionsView.DeferRefresh())
                 {
-                    for (int i = 0; i < childEntities.Count; i++)
-                    {
-                        var childRow = MapToRowViewModel(childEntities[i], accountName, stagedIds, stagedEditsById);
-                        childRow.IsChildRow = true;
-                        childRow.IsLastChildRow = (i == childEntities.Count - 1);
-                        row.ChildRows.Add(childRow);
-                    }
-
-                    row.NotifyChildrenChanged();
-                    row.IsExpanded = autoExpandSplits && row.HasChildren;
+                    _rawTransactions.ReplaceAll(projection.VisibleRows);
                 }
 
-                row.PropertyChanged += OnTransactionRowPropertyChanged;
-                _rawTransactions.Add(row);
+                UpdatePaginationState(page.Items.Count);
+            });
 
-                if (row.IsExpanded)
-                {
-                    foreach (var childRow in row.ChildRows)
-                        _rawTransactions.Add(childRow);
-                }
-            }
-
-            UpdatePaginationState(items.Count);
+            return true;
         }
         catch (OperationCanceledException)
         {
-            // Expected during rapid typing or filter switching; ignore silently.
+            return false;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (!ct.IsCancellationRequested)
+            _logger.LogError(ex, "Failed to load hydrated transaction page (offset={Offset}, size={PageSize}).", _currentOffset, SelectedPageSize);
+            if (!ct.IsCancellationRequested && requestId == Volatile.Read(ref _latestRequestId))
             {
                 Broker.Send(new ToastNotificationMessage("Failed to load transactions.", NotificationType.Error));
             }
+            return false;
         }
         finally
         {
-            if (!suppressOverlay)
-                HideLoadingOverlay();
+            Interlocked.CompareExchange(ref _refreshCts, null, cts);
+            cts.Dispose();
+
+            // Only the latest request owns hiding the overlay.
+            if (!suppressOverlay && requestId == Volatile.Read(ref _latestRequestId))
+                HideOverlay();
         }
     }
 
-    private string ResolveAccountName(int accountId) => _accountNamesById.TryGetValue(accountId, out var name) ? name : $"Account {accountId}";
+    private sealed record RowProjectionResult(
+        List<TransactionRowViewModel> VisibleRows,
+        List<TransactionRowViewModel> AllSubscribedRows,
+        List<int> ExpandedParentIds);
+
+    private static RowProjectionResult BuildDisplayRows(
+        IReadOnlyList<HydratedTransactionNodeDto> nodes,
+        Dictionary<int, string> accountNames,
+        Dictionary<int, string> payeeNames,
+        Dictionary<int, string> tagNames,
+        HashSet<int> stagedIds,
+        Dictionary<int, TransactionCorrectionRowViewModel> stagedEditsById,
+        bool autoExpandSplits,
+        bool autoExpandTransfers,
+        CancellationToken ct)
+    {
+        var visibleRows = new List<TransactionRowViewModel>(nodes.Count * 2);
+        var allSubscribed = new List<TransactionRowViewModel>(nodes.Count * 2);
+        var expandedParentIds = new List<int>();
+
+        foreach (var node in nodes)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var rootEntity = node.Root;
+            var rootAccountName = ResolveAccountName(rootEntity.AccountId, accountNames);
+            var row = MapToRowViewModel(
+                rootEntity,
+                rootAccountName,
+                payeeNames,
+                tagNames,
+                stagedIds,
+                stagedEditsById,
+                isTransferLeg: false);
+
+            if (node.Children.Count > 0)
+            {
+                bool isTransferParent = row.IsTransferParent;
+
+                for (int i = 0; i < node.Children.Count; i++)
+                {
+                    var childEntity = node.Children[i];
+                    var childAccountName = ResolveAccountName(childEntity.AccountId, accountNames);
+
+                    var childRow = MapToRowViewModel(
+                        childEntity,
+                        childAccountName,
+                        payeeNames,
+                        tagNames,
+                        stagedIds,
+                        stagedEditsById,
+                        isTransferLeg: isTransferParent);
+
+                    childRow.IsChildRow = true;
+                    childRow.IsLastChildRow = (i == node.Children.Count - 1);
+                    childRow.InheritGroupingFrom(row);
+
+                    row.ChildRows.Add(childRow);
+                    allSubscribed.Add(childRow);
+                }
+
+                row.NotifyChildrenChanged();
+
+                // Show draft stripe on collapsed TransferParent if either the parent or any leg is staged.
+                if (isTransferParent && !row.IsStaged)
+                    row.IsStaged = row.ChildRows.Any(c => c.IsStaged);
+
+                row.IsExpanded = (isTransferParent ? autoExpandTransfers : autoExpandSplits) && row.HasChildren;
+            }
+
+            allSubscribed.Add(row);
+            visibleRows.Add(row);
+
+            if (row.IsExpanded)
+            {
+                expandedParentIds.Add(row.Id);
+                foreach (var childRow in row.ChildRows)
+                    visibleRows.Add(childRow);
+            }
+        }
+
+        return new RowProjectionResult(visibleRows, allSubscribed, expandedParentIds);
+    }
+
+    private static string ResolveAccountName(int? accountId, Dictionary<int, string> accountNames)
+    {
+        if (!accountId.HasValue) return string.Empty;
+        return accountNames.TryGetValue(accountId.Value, out var name) ? name : $"Account {accountId.Value}";
+    }
 
     [RelayCommand]
     private void SelectTransaction(TransactionRowViewModel? transaction)
@@ -501,19 +557,41 @@ public partial class TransactionReviewViewModel : ViewModelBase
     [RelayCommand]
     private async Task PreviousPageAsync()
     {
-        if (IsBusy || !CanGoPrevious) return;
+        if (IsBusy || _isNavigatingPage || !CanGoPrevious) return;
 
-        _currentOffset = Math.Max(0, _currentOffset - SelectedPageSize);
-        await RefreshGridAsync();
+        _isNavigatingPage = true;
+        int previousOffset = _currentOffset;
+        try
+        {
+            _currentOffset = Math.Max(0, _currentOffset - SelectedPageSize);
+            bool loaded = await RefreshGridCoreAsync(suppressOverlay: false);
+            if (!loaded)
+                _currentOffset = previousOffset;
+        }
+        finally
+        {
+            _isNavigatingPage = false;
+        }
     }
 
     [RelayCommand]
     private async Task NextPageAsync()
     {
-        if (IsBusy || !CanGoNext) return;
+        if (IsBusy || _isNavigatingPage || !CanGoNext) return;
 
-        _currentOffset += SelectedPageSize;
-        await RefreshGridAsync();
+        _isNavigatingPage = true;
+        int previousOffset = _currentOffset;
+        try
+        {
+            _currentOffset += SelectedPageSize;
+            bool loaded = await RefreshGridCoreAsync(suppressOverlay: false);
+            if (!loaded)
+                _currentOffset = previousOffset;
+        }
+        finally
+        {
+            _isNavigatingPage = false;
+        }
     }
 
     [RelayCommand]
@@ -576,28 +654,29 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void StageBulkEdits(IReadOnlyList<TransactionRowViewModel> rows, string? newTag, string? newPayee)
     {
-        // Batch-mute OnStagedCorrectionsChanged so staging 50 rows syncs UI stripes once (O(B + R)) instead of 50 times.
         _isBatchStaging = true;
         try
         {
-            foreach (var row in rows)
+            StagingViewModel.ExecuteBatch(() =>
             {
-                // Preserve the locked "Transfer" tag on linked transfers.
-                if (newTag != null && !row.IsTransfer)
+                foreach (var row in rows)
                 {
-                    row.TagName = newTag;
-                    row.ReviewStatus &= ~ReviewFlags.MissingTag;
-                }
+                    if (newTag != null && !row.IsTransfer)
+                    {
+                        row.TagName = newTag;
+                        row.ReviewStatus &= ~ReviewFlags.MissingTag;
+                    }
 
-                if (newPayee != null)
-                {
-                    row.PayeeName = newPayee;
-                    row.ReviewStatus &= ~ReviewFlags.MissingPayee;
-                }
+                    if (newPayee != null)
+                    {
+                        row.PayeeName = newPayee;
+                        row.ReviewStatus &= ~ReviewFlags.MissingPayee;
+                    }
 
-                StageOrUpdateCorrection(row, row.Debit, row.Credit);
-                row.IsStaged = true;
-            }
+                    StageOrUpdateCorrection(row, row.Debit, row.Credit);
+                    row.IsStaged = true;
+                }
+            });
         }
         finally
         {
@@ -608,27 +687,38 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void StageSplit(TransactionRowViewModel parentRow, List<StagedSplitChildPreview> splitPreviews)
     {
-        RemoveExistingStagedOperations(parentRow.Id);
-
-        StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+        _isBatchStaging = true;
+        try
         {
-            TransactionId = parentRow.Id,
-            Date = parentRow.Date,
-            OriginalMerchant = parentRow.SanitizedSource,
-            Source = parentRow.SanitizedSource,
-            RawDescription = parentRow.RawDescription,
-            NewPayee = parentRow.PayeeName,
-            NewTag = $"Split ({splitPreviews.Count} lines)",
-            OriginalDebit = parentRow.Debit,
-            CorrectedDebit = parentRow.Debit,
-            OriginalCredit = parentRow.Credit,
-            CorrectedCredit = parentRow.Credit,
-            OperationType = StagedOperationType.Split,
-            ActionSummary = $"Split into {splitPreviews.Count} lines",
-            SplitPreviewLines = splitPreviews
-        });
+            StagingViewModel.ExecuteBatch(() =>
+            {
+                StagingViewModel.RemoveOperationsForIds(parentRow.Id);
 
-        parentRow.IsStaged = true;
+                StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+                {
+                    TransactionId = parentRow.Id,
+                    Date = parentRow.Date,
+                    OriginalMerchant = parentRow.SanitizedSource,
+                    Source = parentRow.SanitizedSource,
+                    RawDescription = parentRow.RawDescription,
+                    NewPayee = parentRow.PayeeName,
+                    NewTag = $"Split ({splitPreviews.Count} lines)",
+                    OriginalDebit = parentRow.Debit,
+                    CorrectedDebit = parentRow.Debit,
+                    OriginalCredit = parentRow.Credit,
+                    CorrectedCredit = parentRow.Credit,
+                    OperationType = StagedOperationType.Split,
+                    ActionSummary = $"Split into {splitPreviews.Count} lines",
+                    SplitPreviewLines = splitPreviews
+                });
+            });
+        }
+        finally
+        {
+            _isBatchStaging = false;
+            SyncStagedRowIndicators();
+        }
+
         Broker.Send(new ToastNotificationMessage(
             $"Split into {splitPreviews.Count} lines staged. Click 'Review Edits' to commit.",
             NotificationType.Success));
@@ -636,33 +726,37 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void StageRevertSplit(TransactionRowViewModel selectedRow)
     {
-        // Always stage the PARENT ID (even if clicked from a child row) so SQL deletes the child rows cleanly.
         int targetParentId = selectedRow.ParentTransactionId ?? selectedRow.Id;
         var parentRow = _rawTransactions.FirstOrDefault(r => r.Id == targetParentId) ?? selectedRow;
 
         var familyIds = parentRow.ChildRows
-            .Select(c => (long)c.Id)
+            .Select(c => c.Id)
             .Append(targetParentId)
+            .Distinct()
             .ToArray();
 
         _isBatchStaging = true;
         try
         {
-            RemoveExistingStagedOperations(familyIds);
-
-            StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+            StagingViewModel.ExecuteBatch(() =>
             {
-                TransactionId = targetParentId,
-                Date = parentRow.Date,
-                OriginalMerchant = parentRow.SanitizedSource,
-                NewPayee = parentRow.PayeeName,
-                NewTag = parentRow.TagName,
-                OriginalDebit = parentRow.Debit,
-                CorrectedDebit = parentRow.Debit,
-                OriginalCredit = parentRow.Credit,
-                CorrectedCredit = parentRow.Credit,
-                OperationType = StagedOperationType.RevertSplit,
-                ActionSummary = "Revert Split"
+                StagingViewModel.RemoveOperationsForIds(familyIds);
+
+                StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+                {
+                    TransactionId = targetParentId,
+                    Date = parentRow.Date,
+                    OriginalMerchant = parentRow.SanitizedSource,
+                    NewPayee = parentRow.PayeeName,
+                    NewTag = parentRow.TagName,
+                    OriginalDebit = parentRow.Debit,
+                    CorrectedDebit = parentRow.Debit,
+                    OriginalCredit = parentRow.Credit,
+                    CorrectedCredit = parentRow.Credit,
+                    OperationType = StagedOperationType.RevertSplit,
+                    ActionSummary = "Revert Split",
+                    AffectedTransactionIds = familyIds.ToList()
+                });
             });
         }
         finally
@@ -709,24 +803,28 @@ public partial class TransactionReviewViewModel : ViewModelBase
         _isBatchStaging = true;
         try
         {
-            RemoveExistingStagedOperations(debitTx.Id, creditTx.Id);
-
-            StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+            StagingViewModel.ExecuteBatch(() =>
             {
-                TransactionId = debitTx.Id,
-                Date = debitTx.Date,
-                OriginalMerchant = $"{debitTx.AccountName} → {creditTx.AccountName}",
-                NewPayee = null,
-                NewTag = effectiveTag,
-                NewMemo = memo,
-                OriginalDebit = debitTx.Debit,
-                CorrectedDebit = debitTx.Debit,
-                OriginalCredit = creditTx.Credit,
-                CorrectedCredit = creditTx.Credit,
-                OperationType = StagedOperationType.LinkTransfer,
-                ActionSummary = $"Link Transfer (2 legs)",
-                LinkedCreditTransactionId = creditTx.Id,
-                SplitPreviewLines = legPreviews
+                StagingViewModel.RemoveOperationsForIds(debitTx.Id, creditTx.Id);
+
+                StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+                {
+                    TransactionId = debitTx.Id,
+                    Date = debitTx.Date,
+                    OriginalMerchant = $"{debitTx.AccountName} → {creditTx.AccountName}",
+                    NewPayee = null,
+                    NewTag = effectiveTag,
+                    NewMemo = memo,
+                    OriginalDebit = debitTx.Debit,
+                    CorrectedDebit = debitTx.Debit,
+                    OriginalCredit = creditTx.Credit,
+                    CorrectedCredit = creditTx.Credit,
+                    OperationType = StagedOperationType.LinkTransfer,
+                    ActionSummary = "Link Transfer (2 legs)",
+                    LinkedCreditTransactionId = creditTx.Id,
+                    AffectedTransactionIds = new List<int> { debitTx.Id, creditTx.Id },
+                    SplitPreviewLines = legPreviews
+                });
             });
         }
         finally
@@ -738,31 +836,43 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void StageUnlinkTransfer(TransactionRowViewModel transferRow)
     {
-        var idsToClear = transferRow.LinkedTransactionId.HasValue
-            ? new long[] { transferRow.Id, transferRow.LinkedTransactionId.Value }
-            : new long[] { transferRow.Id };
+        // Option B: works whether the user clicked Unlink on the TransferParent OR on any child leg.
+        int targetParentId = transferRow.IsTransferParent
+            ? transferRow.Id
+            : (transferRow.ParentTransactionId ?? transferRow.Id);
+
+        var parentRow = _rawTransactions.FirstOrDefault(r => r.Id == targetParentId) ?? transferRow;
+
+        var familyIds = parentRow.ChildRows
+            .Select(c => c.Id)
+            .Append(targetParentId)
+            .Distinct()
+            .ToArray();
 
         _isBatchStaging = true;
         try
         {
-            RemoveExistingStagedOperations(idsToClear);
-
-            StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+            StagingViewModel.ExecuteBatch(() =>
             {
-                TransactionId = transferRow.Id,
-                Date = transferRow.Date,
-                OriginalMerchant = transferRow.SanitizedSource,
-                NewPayee = transferRow.PayeeName,
-                NewTag = transferRow.TagName,
-                OriginalDebit = transferRow.Debit,
-                CorrectedDebit = transferRow.Debit,
-                OriginalCredit = transferRow.Credit,
-                CorrectedCredit = transferRow.Credit,
-                OperationType = StagedOperationType.UnlinkTransfer,
-                ActionSummary = transferRow.LinkedTransactionId.HasValue
-                    ? $"Unlink Transfer (Tx #{transferRow.Id} ✕ #{transferRow.LinkedTransactionId})"
-                    : "Unlink Transfer",
-                LinkedCreditTransactionId = transferRow.LinkedTransactionId
+                StagingViewModel.RemoveOperationsForIds(familyIds);
+
+                StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
+                {
+                    TransactionId = targetParentId,
+                    Date = parentRow.Date,
+                    OriginalMerchant = parentRow.SanitizedSource,
+                    NewPayee = parentRow.PayeeName,
+                    NewTag = parentRow.TagName,
+                    OriginalDebit = parentRow.Debit,
+                    CorrectedDebit = parentRow.Debit,
+                    OriginalCredit = parentRow.Credit,
+                    CorrectedCredit = parentRow.Credit,
+                    OperationType = StagedOperationType.UnlinkTransfer,
+                    ActionSummary = parentRow.ChildRows.Count > 0
+                        ? $"Unlink Transfer ({parentRow.ChildRows.Count} legs)"
+                        : "Unlink Transfer",
+                    AffectedTransactionIds = familyIds.ToList()
+                });
             });
         }
         finally
@@ -778,23 +888,25 @@ public partial class TransactionReviewViewModel : ViewModelBase
     // 7. INTERNAL HELPERS & CLEANUP
     // =============================================================================
 
-    private TransactionRowViewModel MapToRowViewModel(
+    private static TransactionRowViewModel MapToRowViewModel(
         Transaction txn,
         string accountName,
-        HashSet<long> stagedIds,
-        Dictionary<int, TransactionCorrectionRowViewModel> stagedEditsById)
+        Dictionary<int, string> payeeNamesById,
+        Dictionary<int, string> tagNamesById,
+        HashSet<int> stagedIds,
+        Dictionary<int, TransactionCorrectionRowViewModel> stagedEditsById,
+        bool isTransferLeg)
     {
         string? payeeName = txn.PayeeId.HasValue
-            ? (_payeeNamesById.TryGetValue(txn.PayeeId.Value, out var pName) ? pName : $"Payee {txn.PayeeId.Value}")
+            ? (payeeNamesById.TryGetValue(txn.PayeeId.Value, out var pName) ? pName : $"Payee {txn.PayeeId.Value}")
             : null;
 
         string? tagName = txn.TagId.HasValue
-            ? (_tagNamesById.TryGetValue(txn.TagId.Value, out var tName) ? tName : $"Tag {txn.TagId.Value}")
+            ? (tagNamesById.TryGetValue(txn.TagId.Value, out var tName) ? tName : $"Tag {txn.TagId.Value}")
             : null;
 
-        var row = TransactionRowViewModel.FromEntity(txn, accountName, payeeName, tagName);
+        var row = TransactionRowViewModel.FromEntity(txn, accountName, payeeName, tagName, isTransferLeg);
 
-        // Re-overlay pending staged edits so navigating pages never hides unsaved changes.
         if (stagedEditsById.TryGetValue(row.Id, out var stagedEdit))
         {
             row.Date = stagedEdit.Date;
@@ -812,10 +924,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     private void StageOrUpdateCorrection(TransactionRowViewModel row, decimal originalDebit, decimal originalCredit)
     {
-        var existing = StagingViewModel.StagedCorrections
-            .FirstOrDefault(c => c.TransactionId == row.Id && c.OperationType == StagedOperationType.Edit);
-
-        if (existing != null)
+        if (StagingViewModel.TryGetStagedEdit(row.Id, out var existing) && existing != null)
         {
             existing.Date = row.Date;
             existing.NewPayee = row.PayeeName;
@@ -824,54 +933,29 @@ public partial class TransactionReviewViewModel : ViewModelBase
             existing.CorrectedDebit = row.Debit;
             existing.CorrectedCredit = row.Credit;
             existing.ReviewStatus = row.ReviewStatus;
+            return;
         }
-        else
+
+        StagingViewModel.RemoveOperationsForIds(row.Id);
+        StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
         {
-            RemoveExistingStagedOperations(row.Id);
-            StagingViewModel.StagedCorrections.Add(new TransactionCorrectionRowViewModel
-            {
-                TransactionId = row.Id,
-                Date = row.Date,
-                OriginalMerchant = row.SanitizedSource,
-                NewPayee = row.PayeeName,
-                NewTag = row.TagName,
-                NewMemo = row.Memo,
-                OriginalDebit = originalDebit,
-                CorrectedDebit = row.Debit,
-                OriginalCredit = originalCredit,
-                CorrectedCredit = row.Credit,
-                Source = row.SanitizedSource,
-                RawDescription = row.RawDescription,
-                ReviewStatus = row.ReviewStatus,
-                IsSplitChild = row.IsSplitChild,
-                OperationType = StagedOperationType.Edit,
-                ActionSummary = row.IsSplitChild ? "Edit Split Line" : "Edit"
-            });
-        }
-    }
-
-    private void RemoveExistingStagedOperations(params long[] transactionIds)
-    {
-        var idSet = transactionIds.ToHashSet();
-        var toRemove = StagingViewModel.StagedCorrections
-            .Where(c => idSet.Contains(c.TransactionId) ||
-                        (c.LinkedCreditTransactionId.HasValue && idSet.Contains(c.LinkedCreditTransactionId.Value)))
-            .ToList();
-
-        foreach (var item in toRemove)
-            StagingViewModel.StagedCorrections.Remove(item);
-    }
-
-    private HashSet<long> CollectStagedTransactionIds()
-    {
-        var stagedIds = new HashSet<long>();
-        foreach (var correction in StagingViewModel.StagedCorrections)
-        {
-            stagedIds.Add(correction.TransactionId);
-            if (correction.LinkedCreditTransactionId.HasValue)
-                stagedIds.Add(correction.LinkedCreditTransactionId.Value);
-        }
-        return stagedIds;
+            TransactionId = row.Id,
+            Date = row.Date,
+            OriginalMerchant = row.SanitizedSource,
+            NewPayee = row.PayeeName,
+            NewTag = row.TagName,
+            NewMemo = row.Memo,
+            OriginalDebit = originalDebit,
+            CorrectedDebit = row.Debit,
+            OriginalCredit = originalCredit,
+            CorrectedCredit = row.Credit,
+            Source = row.SanitizedSource,
+            RawDescription = row.RawDescription,
+            ReviewStatus = row.ReviewStatus,
+            IsSplitChild = row.IsSplitChild,
+            OperationType = StagedOperationType.Edit,
+            ActionSummary = row.IsSplitChild ? "Edit Split Line" : "Edit"
+        });
     }
 
     private void OnStagedCorrectionsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -883,23 +967,22 @@ public partial class TransactionReviewViewModel : ViewModelBase
     private void SyncStagedRowIndicators()
     {
         StagedEditsCount = StagingViewModel.StagedCorrections.Count;
-        var stagedIds = CollectStagedTransactionIds();
 
         foreach (var row in _rawTransactions)
         {
-            if (row.IsVirtualGroupHeader)
+            if (row.IsTransferParent)
             {
                 foreach (var child in row.ChildRows)
-                    child.IsStaged = stagedIds.Contains(child.Id);
+                    child.IsStaged = StagingViewModel.HasAnyStagedOperation(child.Id);
 
-                // Show the Indigo draft stripe on the collapsed Transfer Header if either leg is staged.
-                row.IsStaged = row.ChildRows.Any(c => c.IsStaged);
+                row.IsStaged = StagingViewModel.HasAnyStagedOperation(row.Id) ||
+                               row.ChildRows.Any(c => c.IsStaged);
             }
             else
             {
-                row.IsStaged = stagedIds.Contains(row.Id);
+                row.IsStaged = StagingViewModel.HasAnyStagedOperation(row.Id);
                 foreach (var child in row.ChildRows)
-                    child.IsStaged = stagedIds.Contains(child.Id);
+                    child.IsStaged = StagingViewModel.HasAnyStagedOperation(child.Id);
             }
         }
 
@@ -958,8 +1041,8 @@ public partial class TransactionReviewViewModel : ViewModelBase
     }
 
     /// <summary>
-    /// Inserts or removes a parent's child rows (Split Allocations or Linked Transfer legs)
-    /// directly beneath it in the DataGrid.
+    /// Inserts or removes a parent's child rows in a single batch notification,
+    /// using _expandedParentIds to avoid O(N * M) Contains scans.
     /// </summary>
     private void SyncChildRowsInGrid(TransactionRowViewModel parentRow)
     {
@@ -967,37 +1050,45 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
         if (parentRow.IsExpanded)
         {
-            int parentIndex = _rawTransactions.IndexOf(parentRow);
-            if (parentIndex < 0) return;
+            if (!_expandedParentIds.Add(parentRow.Id)) return;
 
-            int insertIndex = parentIndex + 1;
-            foreach (var child in parentRow.ChildRows)
+            int parentIndex = _rawTransactions.IndexOf(parentRow);
+            if (parentIndex < 0)
             {
-                if (!_rawTransactions.Contains(child))
-                {
-                    _rawTransactions.Insert(insertIndex++, child);
-                }
+                _expandedParentIds.Remove(parentRow.Id);
+                return;
+            }
+
+            using (TransactionsView.DeferRefresh())
+            {
+                _rawTransactions.InsertRange(parentIndex + 1, parentRow.ChildRows);
             }
         }
         else
         {
-            foreach (var child in parentRow.ChildRows)
+            if (!_expandedParentIds.Remove(parentRow.Id)) return;
+
+            using (TransactionsView.DeferRefresh())
             {
-                _rawTransactions.Remove(child);
+                _rawTransactions.RemoveRange(parentRow.ChildRows);
             }
         }
     }
 
     private void ApplyGroupBy(string groupBy)
     {
-        TransactionsView.GroupDescriptions.Clear();
+        using (TransactionsView.DeferRefresh())
+        {
+            TransactionsView.GroupDescriptions.Clear();
 
-        if (groupBy == "Date")
-            TransactionsView.GroupDescriptions.Add(new DataGridPathGroupDescription("Date"));
-        else if (groupBy == "Payee")
-            TransactionsView.GroupDescriptions.Add(new DataGridPathGroupDescription("PayeeName"));
-        else if (groupBy == "Account")
-            TransactionsView.GroupDescriptions.Add(new DataGridPathGroupDescription("AccountName"));
+            // Uses EffectiveGroup* keys so expanded Split/Transfer children stay under their parent's group.
+            if (groupBy == "Date")
+                TransactionsView.GroupDescriptions.Add(new DataGridPathGroupDescription(nameof(TransactionRowViewModel.EffectiveGroupDate)));
+            else if (groupBy == "Payee")
+                TransactionsView.GroupDescriptions.Add(new DataGridPathGroupDescription(nameof(TransactionRowViewModel.EffectiveGroupPayee)));
+            else if (groupBy == "Account")
+                TransactionsView.GroupDescriptions.Add(new DataGridPathGroupDescription(nameof(TransactionRowViewModel.EffectiveGroupAccount)));
+        }
     }
 
     private void UpdatePaginationState(int loadedCount)
@@ -1017,18 +1108,34 @@ public partial class TransactionReviewViewModel : ViewModelBase
         CanGoNext = (_currentOffset + SelectedPageSize) < _totalCount;
     }
 
-    private void ShowLoadingOverlay(string message = "Loading...")
+    private void ShowOverlay(string message = "Loading...")
     {
-        Interlocked.Increment(ref _loadingOverlayCount);
+        _isOverlayActive = true;
         Broker.Send(new ShowLoadingOverlayMessage(message));
     }
 
-    private void HideLoadingOverlay()
+    private void HideOverlay()
     {
-        if (Interlocked.Decrement(ref _loadingOverlayCount) <= 0)
+        if (_isOverlayActive)
         {
-            Interlocked.Exchange(ref _loadingOverlayCount, 0);
+            _isOverlayActive = false;
             Broker.Send(new HideLoadingOverlayMessage());
+        }
+    }
+
+    private void UnsubscribeAllRows()
+    {
+        var visited = new HashSet<TransactionRowViewModel>();
+        foreach (var row in _rawTransactions)
+        {
+            if (visited.Add(row))
+                row.PropertyChanged -= OnTransactionRowPropertyChanged;
+
+            foreach (var child in row.ChildRows)
+            {
+                if (visited.Add(child))
+                    child.PropertyChanged -= OnTransactionRowPropertyChanged;
+            }
         }
     }
 
@@ -1060,25 +1167,22 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
     public override void Dispose()
     {
-        _refreshCts?.Cancel();
-        _refreshCts?.Dispose();
+        _isDisposed = true;
 
-        if (Interlocked.Exchange(ref _loadingOverlayCount, 0) > 0)
-        {
-            Broker.Send(new HideLoadingOverlayMessage());
-        }
+        var previous = Interlocked.Exchange(ref _refreshCts, null);
+        try { previous?.Cancel(); } catch (ObjectDisposedException) { }
+
+        HideOverlay();
 
         StagingViewModel.StagedCorrections.CollectionChanged -= OnStagedCorrectionsChanged;
-
-        foreach (var row in _rawTransactions)
-            row.PropertyChanged -= OnTransactionRowPropertyChanged;
+        UnsubscribeAllRows();
 
         FilterBar.Dispose();
         EditPanel.Dispose();
+        BulkActions.Dispose();
         StagingViewModel.Dispose();
         ColumnVisibility.Dispose();
 
-        // Unregister from IApplicationBroker via ViewModelBase so no zombie handlers remain.
         base.Dispose();
         GC.SuppressFinalize(this);
     }

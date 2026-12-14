@@ -25,7 +25,7 @@ public class Transaction
     // public string Account { get; set; } = "";
 
     // Foreign key reference to the Account table.
-    public int AccountId { get; set; }
+    public int? AccountId { get; set; }
 
     // Full raw description exactly as it appears in the statement.
     // Example:
@@ -98,10 +98,14 @@ public class Transaction
     public int? ParentTransactionId { get; set; }
 
     /// <summary>
-    /// Used for YNAB-style transfers. Links a Debit in one account
-    /// to a Credit in another account.
+    /// Legacy 1:1 transfer link column. Superseded by persisted TransferParent rows
+    /// via ParentTransactionId (schema v2). Retained for backward-compatible migration.
     /// </summary>
+    [Obsolete("Use ParentTransactionId with ReviewFlags.IsTransferParent instead.")]
     public int? LinkedTransactionId { get; set; }
+
+    /// <summary>True if this row is a non-posting structural folder (Split Parent or Transfer Parent).</summary>
+    public bool IsStructuralParent => (ReviewStatus & ReviewFlags.StructuralParentMask) != 0;
 
     /// <summary>
     /// Calculated dynamically via SQL. Not persisted in the table.

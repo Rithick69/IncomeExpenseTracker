@@ -10,17 +10,21 @@ using IncomeExpenditureTracker.UI.Shared;
 namespace IncomeExpenditureTracker.UI.TransactionReview;
 
 /// <summary>
-/// Owns Zone 1 (Top Action & Filter Bar): debounced search, date range, multi-select filters,
-/// triage toggle, cross-page sort controls, grouping, balance pills, and collapsible bar state.
+/// Owns Zone 1 (Top Action & Filter Bar): debounced search & multi-select filters,
+/// date range, triage toggle, cross-page sort controls, grouping, balance pills, and collapsible bar state.
 /// </summary>
 public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
 {
+    private const int SearchDebounceMs = 300;
+    private const int MultiSelectDebounceMs = 200;
+
     private readonly Action _onFiltersChanged;
     private readonly Action<string> _onGroupByChanged;
     private readonly Action<Action> _runOnUiThread;
 
-    private CancellationTokenSource? _searchDebounceCts;
+    private CancellationTokenSource? _debounceCts;
     private bool _suppressNotifications;
+    private bool _isDisposed;
 
     // =========================================================================
     // FILTER & SEARCH PROPERTIES
@@ -43,19 +47,11 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     public bool HasDateRangeError => !string.IsNullOrEmpty(DateRangeError);
     public bool HasSearchError => !string.IsNullOrEmpty(SearchError);
 
-    /// <summary>Multi-select filter for Accounts (formatted with Entity + masked number).</summary>
     public MultiSelectFilterViewModel AccountFilter { get; }
-
-    /// <summary>Multi-select filter for Import Batches.</summary>
     public MultiSelectFilterViewModel BatchFilter { get; }
-
-    /// <summary>Multi-select filter for Tags.</summary>
     public MultiSelectFilterViewModel TagFilter { get; }
-
-    /// <summary>Multi-select filter for Payees.</summary>
     public MultiSelectFilterViewModel PayeeFilter { get; }
 
-    /// <summary>Controls visibility of the conditional Selected Accounts balance pill.</summary>
     public bool HasFilteredAccounts => AccountFilter.SelectedCount > 0;
 
     /// <summary>Controls visibility of the destructive "Revert Batch" button (enabled only when 1 batch is selected).</summary>
@@ -122,9 +118,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         : "Ascending (Oldest / Low to High)";
 
     public ObservableCollection<string> TypeFilterOptions { get; } = new() { "All", "Splits", "Transfers" };
-
-    [ObservableProperty]
-    private string _selectedTypeFilter = "All";
+    [ObservableProperty] private string _selectedTypeFilter = "All";
 
     // =========================================================================
     // CONSTRUCTOR
@@ -193,7 +187,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     {
         NotifyFilterStateChanged();
         if (_suppressNotifications) return;
-        _onFiltersChanged();
+        TriggerImmediateFilterChange();
     }
 
     partial void OnStartDateChanged(DateTimeOffset? value)
@@ -202,7 +196,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         var check = InputValidator.ValidateDateRange(StartDate, EndDate);
         DateRangeError = check.ErrorMessage;
         if (_suppressNotifications || !check.IsValid) return;
-        _onFiltersChanged();
+        TriggerImmediateFilterChange();
     }
 
     partial void OnEndDateChanged(DateTimeOffset? value)
@@ -211,13 +205,13 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         var check = InputValidator.ValidateDateRange(StartDate, EndDate);
         DateRangeError = check.ErrorMessage;
         if (_suppressNotifications || !check.IsValid) return;
-        _onFiltersChanged();
+        TriggerImmediateFilterChange();
     }
 
     partial void OnSelectedSortByChanged(string value)
     {
         if (_suppressNotifications) return;
-        _onFiltersChanged();
+        TriggerImmediateFilterChange();
     }
 
     partial void OnSelectedGroupByChanged(string value)
@@ -232,22 +226,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
         SearchError = check.ErrorMessage;
         if (_suppressNotifications || !check.IsValid) return;
 
-        // Debounce live search by 300ms so we don't hit SQLite on every keystroke.
-        // Uses _runOnUiThread (Conveyor Belt Bypass) instead of Dispatcher.UIThread so xUnit tests work headlessly.
-        _searchDebounceCts?.Cancel();
-        _searchDebounceCts?.Dispose();
-        _searchDebounceCts = new CancellationTokenSource();
-        var token = _searchDebounceCts.Token;
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(300, token);
-                _runOnUiThread(() => _onFiltersChanged());
-            }
-            catch (OperationCanceledException) { }
-        }, token);
+        ScheduleDebouncedFilterChange(SearchDebounceMs);
     }
 
     [RelayCommand]
@@ -258,7 +237,7 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     {
         NotifyFilterStateChanged();
         if (!_suppressNotifications)
-            _onFiltersChanged();
+            TriggerImmediateFilterChange();
     }
 
     [RelayCommand]
@@ -266,19 +245,21 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     {
         IsSortDescending = !IsSortDescending;
         if (!_suppressNotifications)
-            _onFiltersChanged();
+            TriggerImmediateFilterChange();
     }
 
     [RelayCommand]
     private void Search()
     {
         if (!HasSearchError)
-            _onFiltersChanged();
+            TriggerImmediateFilterChange();
     }
 
     [RelayCommand]
     public void ClearFilters()
     {
+        CancelPendingDebounce();
+
         _suppressNotifications = true;
         try
         {
@@ -310,7 +291,48 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
     {
         NotifySelectionStates();
         if (!_suppressNotifications)
-            _onFiltersChanged();
+            ScheduleDebouncedFilterChange(MultiSelectDebounceMs);
+    }
+
+    private void TriggerImmediateFilterChange()
+    {
+        CancelPendingDebounce();
+        _onFiltersChanged();
+    }
+
+    private void CancelPendingDebounce()
+    {
+        var previous = Interlocked.Exchange(ref _debounceCts, null);
+        try { previous?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    private void ScheduleDebouncedFilterChange(int delayMs)
+    {
+        if (_isDisposed) return;
+
+        var cts = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _debounceCts, cts);
+        try { previous?.Cancel(); } catch (ObjectDisposedException) { }
+
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token);
+                if (!token.IsCancellationRequested && !_isDisposed)
+                {
+                    _runOnUiThread(() => _onFiltersChanged());
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                Interlocked.CompareExchange(ref _debounceCts, null, cts);
+                cts.Dispose();
+            }
+        }, CancellationToken.None);
     }
 
     private void NotifyFilterStateChanged()
@@ -321,8 +343,8 @@ public partial class LedgerFilterBarViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
-        _searchDebounceCts?.Cancel();
-        _searchDebounceCts?.Dispose();
+        _isDisposed = true;
+        CancelPendingDebounce();
         AccountFilter.Dispose();
         BatchFilter.Dispose();
         TagFilter.Dispose();

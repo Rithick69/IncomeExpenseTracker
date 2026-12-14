@@ -15,7 +15,7 @@ namespace IncomeExpenditureTracker.UI.TransactionReview;
 /// Enforces conflict guards so bulk edits never overwrite Split Parents, Critical Error rows,
 /// Linked Transfer tags, or rows with pending Split/Transfer operations.
 /// </summary>
-public partial class BulkActionsViewModel : ObservableObject
+public partial class BulkActionsViewModel : ObservableObject, IDisposable
 {
     private readonly IApplicationBroker _broker;
     private readonly Func<IReadOnlyList<TransactionRowViewModel>> _getSelectedRows;
@@ -149,6 +149,12 @@ public partial class BulkActionsViewModel : ObservableObject
         _pendingCreditLeg = null;
         ConflictWarningText = null;
         IsBulkActionsModalVisible = false;
+    }
+
+    public void Dispose()
+    {
+        ResetInputsAndClose();
+        GC.SuppressFinalize(this);
     }
 
     // =========================================================================

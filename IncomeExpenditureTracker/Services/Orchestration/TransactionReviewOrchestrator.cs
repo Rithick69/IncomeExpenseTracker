@@ -72,8 +72,9 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
             };
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _logger.LogError(ex, "Failed to fetch transaction page.");
             _broker.Send(new CrudErrorMessage(
                 DomainEntity.Transaction,
                 CrudOperation.Read,
@@ -398,6 +399,76 @@ public class TransactionReviewOrchestrator : ITransactionReviewOrchestrator
                 DomainEntity.ImportBatch,
                 CrudOperation.Delete,
                 "Locale_Error_Delete_ImportBatch"));
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Single-entry-point page loader for TransactionReviewViewModel:
+    /// Stage 1 (parallel): fetches the root page + total count and conditional selected-accounts balance.
+    /// Stage 2 (batched): hydrates all Split and Transfer children for structural parents on this page.
+    /// </summary>
+    public async Task<HydratedTransactionPageDto> GetHydratedPageAsync(
+        TransactionFilterArgs args,
+        IReadOnlyList<int>? selectedAccountIds = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            // Stage 1: Parallel fetch of root page + conditional selected-accounts balance.
+            var pageTask = GetTransactionsAsync(args, ct);
+            var balanceTask = selectedAccountIds is { Count: > 0 }
+                ? _transactionService.GetAccountsBalanceSumAsync(selectedAccountIds, ct)
+                : Task.FromResult(0m);
+
+            await Task.WhenAll(pageTask, balanceTask);
+            ct.ThrowIfCancellationRequested();
+
+            var page = pageTask.Result;
+            var rootItems = page.Items;
+
+            // Stage 2: Single batched hydration for BOTH Split Parents (16) and Transfer Parents (64).
+            var structuralParentIds = rootItems
+                .Where(t => t.IsStructuralParent)
+                .Select(t => t.Id)
+                .ToList();
+
+            Dictionary<int, List<Transaction>> childrenByParentId;
+            if (structuralParentIds.Count > 0)
+            {
+                var children = await _transactionService.GetChildrenByParentIdsAsync(
+                    structuralParentIds, conn: null, tx: null, ct);
+
+                childrenByParentId = children
+                    .Where(c => c.ParentTransactionId.HasValue)
+                    .GroupBy(c => c.ParentTransactionId!.Value)
+                    .ToDictionary(g => g.Key, g => g.ToList());
+            }
+            else
+            {
+                childrenByParentId = new Dictionary<int, List<Transaction>>();
+            }
+
+            var nodes = new List<HydratedTransactionNodeDto>(rootItems.Count);
+            foreach (var root in rootItems)
+            {
+                var children = childrenByParentId.TryGetValue(root.Id, out var list)
+                    ? (IReadOnlyList<Transaction>)list
+                    : Array.Empty<Transaction>();
+
+                nodes.Add(new HydratedTransactionNodeDto(root, children));
+            }
+
+            return new HydratedTransactionPageDto(nodes, page.TotalCount, balanceTask.Result);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to load hydrated transaction page.");
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Transaction,
+                CrudOperation.Read,
+                "Locale_Error_Read_Transaction"));
             throw;
         }
     }

@@ -18,7 +18,29 @@ public enum ReviewFlags
     MissingTag = 8,
     IsSplitParent = 16,
     InvalidDescription = 32,
+    IsTransferParent = 64,
+
+    // Combined mask (16 | 64 = 80) for SQL and C# balance/sweep exclusion.
+    StructuralParentMask = IsSplitParent | IsTransferParent
 }
+
+/// <summary>
+/// A single top-level ledger entry (Standard, Split Parent, or Transfer Parent)
+/// with its pre-ordered child rows already hydrated by the Orchestrator.
+/// </summary>
+public sealed record HydratedTransactionNodeDto(
+    Transaction Root,
+    IReadOnlyList<Transaction> Children
+);
+
+/// <summary>
+/// Single-consistency page result returned by TransactionReviewOrchestrator.GetHydratedPageAsync.
+/// </summary>
+public sealed record HydratedTransactionPageDto(
+    IReadOnlyList<HydratedTransactionNodeDto> Items,
+    int TotalCount,
+    decimal FilteredAccountBalance
+);
 
 /// <summary>
 /// Payload sent from the UI to update a single transaction row inside a batch commit.

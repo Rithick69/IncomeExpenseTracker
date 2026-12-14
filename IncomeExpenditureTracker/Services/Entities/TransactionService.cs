@@ -239,14 +239,65 @@ public class TransactionService : ITransactionService, IDisposable
         {
             await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
-                const string sql = "DELETE FROM Transactions WHERE ImportBatchId = @BatchId;";
-                var cmd = new CommandDefinition(
-                    sql,
+                // 1. Identify any TransferParent rows that have a leg inside the batch being reverted.
+                const string findAffectedParentsSql = @"
+                    SELECT DISTINCT p.Id
+                    FROM Transactions c
+                    INNER JOIN Transactions p ON c.ParentTransactionId = p.Id
+                    WHERE c.ImportBatchId = @BatchId
+                    AND (p.ReviewStatus & 64) = 64;";
+
+                var affectedTransferParents = (await connection.QueryAsync<int>(
+                    new CommandDefinition(
+                        findAffectedParentsSql,
+                        new { BatchId = batchId },
+                        transaction: transaction,
+                        cancellationToken: cancelToken))).ToList();
+
+                // 2. Delete all rows belonging to this import batch.
+                //    TransferParents have ImportBatchId = NULL, so they are not deleted here.
+                const string deleteBatchSql = "DELETE FROM Transactions WHERE ImportBatchId = @BatchId;";
+                await connection.ExecuteAsync(new CommandDefinition(
+                    deleteBatchSql,
                     new { BatchId = batchId },
                     transaction: transaction,
-                    cancellationToken: cancelToken
-                );
-                await connection.ExecuteAsync(cmd);
+                    cancellationToken: cancelToken));
+
+                // 3. Clean up any TransferParent that now has fewer than 2 surviving legs.
+                //    CRITICAL: Clear ParentTransactionId on surviving legs BEFORE deleting the parent
+                //    so FK ON DELETE CASCADE never deletes a real bank leg from another batch.
+                if (affectedTransferParents.Count > 0)
+                {
+                    const string findOrphanedParentsSql = @"
+                        SELECT p.Id
+                        FROM Transactions p
+                        LEFT JOIN Transactions c ON c.ParentTransactionId = p.Id
+                        WHERE p.Id IN @ParentIds
+                        GROUP BY p.Id
+                        HAVING COUNT(c.Id) < 2;";
+
+                    var orphanedParentIds = (await connection.QueryAsync<int>(
+                        new CommandDefinition(
+                            findOrphanedParentsSql,
+                            new { ParentIds = affectedTransferParents },
+                            transaction: transaction,
+                            cancellationToken: cancelToken))).ToList();
+
+                    if (orphanedParentIds.Count > 0)
+                    {
+                        await connection.ExecuteAsync(new CommandDefinition(
+                            "UPDATE Transactions SET ParentTransactionId = NULL WHERE ParentTransactionId IN @ParentIds;",
+                            new { ParentIds = orphanedParentIds },
+                            transaction: transaction,
+                            cancellationToken: cancelToken));
+
+                        await connection.ExecuteAsync(new CommandDefinition(
+                            "DELETE FROM Transactions WHERE Id IN @ParentIds;",
+                            new { ParentIds = orphanedParentIds },
+                            transaction: transaction,
+                            cancellationToken: cancelToken));
+                    }
+                }
             }, conn, tx, ct);
 
             _logger.LogInformation("Deleted all transaction records for Batch ID {BatchId}.", batchId);
@@ -262,6 +313,19 @@ public class TransactionService : ITransactionService, IDisposable
     // -------------------------------------------------------------------------
     // BULK UPDATE / CORRECTIONS (WITH SERVER-SIDE FLAG RECALCULATION & LOCKS)
     // -------------------------------------------------------------------------
+
+    private sealed class ExistingRowSnapshot
+    {
+        public int Id { get; set; }
+        public DateTime Date { get; set; }
+        public decimal Debit { get; set; }
+        public decimal Credit { get; set; }
+        public int? TagId { get; set; }
+        public ReviewFlags ReviewStatus { get; set; }
+        public int? ParentTransactionId { get; set; }
+        public ReviewFlags? ParentReviewStatus { get; set; }
+    }
+
     public async Task UpdateTransactionsBulkAsync(
         IEnumerable<TransactionCorrectionDTO> corrections,
         IDbConnection? conn = null,
@@ -276,9 +340,12 @@ public class TransactionService : ITransactionService, IDisposable
         try
         {
             const string fetchSql = @"
-                SELECT Id, Date, Debit, Credit, TagId, ReviewStatus, ParentTransactionId, LinkedTransactionId
-                FROM Transactions
-                WHERE Id IN @Ids;";
+                SELECT t.Id, t.Date, t.Debit, t.Credit, t.TagId,
+                    t.ReviewStatus, t.ParentTransactionId,
+                    p.ReviewStatus AS ParentReviewStatus
+                FROM Transactions t
+                LEFT JOIN Transactions p ON t.ParentTransactionId = p.Id
+                WHERE t.Id IN @Ids;";
 
             const string updateSql = @"
                 UPDATE Transactions
@@ -294,12 +361,12 @@ public class TransactionService : ITransactionService, IDisposable
             await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
                 // Fetch existing rows in safe chunks so huge bulk edits never hit SQLite's parameter limit.
-                var existingRows = new Dictionary<int, Transaction>(correctionList.Count);
+                var existingRows = new Dictionary<int, ExistingRowSnapshot>(correctionList.Count);
                 var distinctIds = correctionList.Select(c => c.TransactionId).Distinct().ToList();
 
                 foreach (var idChunk in distinctIds.Chunk(SqliteInClauseChunkSize))
                 {
-                    var rows = await connection.QueryAsync<Transaction>(
+                    var rows = await connection.QueryAsync<ExistingRowSnapshot>(
                         new CommandDefinition(fetchSql, new { Ids = idChunk }, transaction: transaction, cancellationToken: cancelToken));
 
                     foreach (var row in rows)
@@ -316,12 +383,16 @@ public class TransactionService : ITransactionService, IDisposable
                     if (!existingRows.TryGetValue(correction.TransactionId, out var existing))
                         throw new InvalidOperationException($"Transaction #{correction.TransactionId} was not found.");
 
-                    // GUARD 1: Split Parents and Split Children cannot change Date, Debit, or Credit
-                    // because that would break the rule that Sum(Children) == Parent.
-                    bool isSplitFamily = existing.ParentTransactionId.HasValue ||
-                                         existing.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent);
+                    bool isTransferParent = existing.ReviewStatus.HasFlag(ReviewFlags.IsTransferParent);
+                    bool isTransferLeg = existing.ParentReviewStatus.HasValue &&
+                                         existing.ParentReviewStatus.Value.HasFlag(ReviewFlags.IsTransferParent);
 
-                    if (isSplitFamily &&
+                    bool isSplitParent = existing.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent);
+                    bool isSplitChild = existing.ParentReviewStatus.HasValue &&
+                                        existing.ParentReviewStatus.Value.HasFlag(ReviewFlags.IsSplitParent);
+
+                    // GUARD 1: Split Parents and Split Children cannot change Date, Debit, or Credit.
+                    if ((isSplitParent || isSplitChild) &&
                         (existing.Debit != correction.Debit ||
                          existing.Credit != correction.Credit ||
                          existing.Date.Date != correction.Date.Date))
@@ -330,9 +401,8 @@ public class TransactionService : ITransactionService, IDisposable
                             $"Cannot modify Date, Debit, or Credit on split transaction #{correction.TransactionId}. Revert the split first.");
                     }
 
-                    // GUARD 2: Linked Transfers cannot change Debit, Credit, or Tag
-                    // because both sides must stay equal and tagged as "Transfer" for accurate expense reports.
-                    if (existing.LinkedTransactionId.HasValue &&
+                    // GUARD 2: Transfer Parents and Transfer Legs cannot change Debit, Credit, or Tag.
+                    if ((isTransferParent || isTransferLeg) &&
                         (existing.Debit != correction.Debit ||
                          existing.Credit != correction.Credit ||
                          existing.TagId != correction.TargetTagId))
@@ -345,24 +415,35 @@ public class TransactionService : ITransactionService, IDisposable
                     // Never blindly trust the UI's ReviewStatus. Keep structural/text flags intact,
                     // and turn each error bit on or off strictly based on the values being saved.
                     // Example: fixing an InvalidAmount on a row that also has MissingTag keeps MissingTag active.
-                    var recalculatedFlags = existing.ReviewStatus & (ReviewFlags.IsSplitParent | ReviewFlags.InvalidDescription);
+                    // TransferParents are structural folders (Debit == Credit, PayeeId == null),
+                    // so they retain IsTransferParent without triggering single-sided/payee flags.
 
-                    bool hasValidSingleSidedAmount =
-                        (correction.Debit > 0m && correction.Credit == 0m) ||
-                        (correction.Credit > 0m && correction.Debit == 0m);
+                    ReviewFlags recalculatedFlags;
+                    if (isTransferParent)
+                    {
+                        recalculatedFlags = ReviewFlags.IsTransferParent;
+                    }
+                    else
+                    {
+                        recalculatedFlags = existing.ReviewStatus &
+                                            (ReviewFlags.StructuralParentMask | ReviewFlags.InvalidDescription);
 
-                    if (!hasValidSingleSidedAmount)
-                        recalculatedFlags |= ReviewFlags.InvalidAmount;
+                        bool hasValidSingleSidedAmount =
+                            (correction.Debit > 0m && correction.Credit == 0m) ||
+                            (correction.Credit > 0m && correction.Debit == 0m);
 
-                    if (correction.Date == default)
-                        recalculatedFlags |= ReviewFlags.InvalidDate;
+                        if (!hasValidSingleSidedAmount)
+                            recalculatedFlags |= ReviewFlags.InvalidAmount;
 
-                    if (correction.Credit > 0m && (!correction.PayeeId.HasValue || correction.PayeeId.Value <= 0))
-                        recalculatedFlags |= ReviewFlags.MissingPayee;
+                        if (correction.Date == default)
+                            recalculatedFlags |= ReviewFlags.InvalidDate;
 
-                    if (!correction.TargetTagId.HasValue || correction.TargetTagId.Value <= 0)
-                        recalculatedFlags |= ReviewFlags.MissingTag;
+                        if (correction.Credit > 0m && (!correction.PayeeId.HasValue || correction.PayeeId.Value <= 0))
+                            recalculatedFlags |= ReviewFlags.MissingPayee;
 
+                        if (!correction.TargetTagId.HasValue || correction.TargetTagId.Value <= 0)
+                            recalculatedFlags |= ReviewFlags.MissingTag;
+                    }
                     sanitizedUpdates.Add(correction with { ReviewStatus = recalculatedFlags });
                 }
 
@@ -432,8 +513,8 @@ public class TransactionService : ITransactionService, IDisposable
                 if (parent.ParentTransactionId.HasValue)
                     throw new InvalidOperationException("Cannot split a child split transaction.");
 
-                if (parent.LinkedTransactionId.HasValue)
-                    throw new InvalidOperationException("Cannot split a linked transfer transaction.");
+                if (parent.ReviewStatus.HasFlag(ReviewFlags.IsTransferParent))
+                    throw new InvalidOperationException("Cannot split a linked transfer.");
 
                 if (parent.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent))
                 {
@@ -497,10 +578,10 @@ public class TransactionService : ITransactionService, IDisposable
     }
 
     public async Task RevertSplitAsync(
-        int parentTransactionId,
-        IDbConnection? conn = null,
-        IDbTransaction? tx = null,
-        CancellationToken ct = default)
+    int parentTransactionId,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -508,14 +589,22 @@ public class TransactionService : ITransactionService, IDisposable
         {
             await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
-                // 1. Delete all child split rows belonging to this parent.
+                var reviewStatus = await connection.QuerySingleOrDefaultAsync<ReviewFlags?>(
+                    new CommandDefinition(
+                        "SELECT ReviewStatus FROM Transactions WHERE Id = @ParentId;",
+                        new { ParentId = parentTransactionId },
+                        transaction: transaction,
+                        cancellationToken: cancelToken));
+
+                if (!reviewStatus.HasValue || !reviewStatus.Value.HasFlag(ReviewFlags.IsSplitParent))
+                    return; // Idempotent no-op (and prevents accidental deletion of transfer legs)
+
                 await connection.ExecuteAsync(new CommandDefinition(
                     "DELETE FROM Transactions WHERE ParentTransactionId = @ParentId;",
                     new { ParentId = parentTransactionId },
                     transaction: transaction,
                     cancellationToken: cancelToken));
 
-                // 2. Clear the IsSplitParent (16) bit so the parent counts toward balances again.
                 await connection.ExecuteAsync(new CommandDefinition(
                     "UPDATE Transactions SET ReviewStatus = (ReviewStatus & ~16) WHERE Id = @ParentId;",
                     new { ParentId = parentTransactionId },
@@ -536,13 +625,13 @@ public class TransactionService : ITransactionService, IDisposable
     /// applying a fallback Transfer tag and mapping their LinkedTransactionId.
     /// </summary>
     public async Task LinkTransferAsync(
-        int debitTransactionId,
-        int creditTransactionId,
-        int systemTransferTagId,
-        string? memo = null,
-        IDbConnection? conn = null,
-        IDbTransaction? tx = null,
-        CancellationToken ct = default)
+    int debitTransactionId,
+    int creditTransactionId,
+    int systemTransferTagId,
+    string? memo = null,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         if (debitTransactionId == creditTransactionId)
@@ -552,11 +641,10 @@ public class TransactionService : ITransactionService, IDisposable
         {
             await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
-                // Fetch both legs in a single SQLite round-trip instead of two separate queries.
                 const string selectSql = @"
-                    SELECT Id, AccountId, Debit, Credit, ParentTransactionId, LinkedTransactionId, ReviewStatus
-                    FROM Transactions
-                    WHERE Id IN (@DebitId, @CreditId);";
+                SELECT Id, Date, AccountId, Debit, Credit, ParentTransactionId, ReviewStatus, Memo
+                FROM Transactions
+                WHERE Id IN (@DebitId, @CreditId);";
 
                 var rows = (await connection.QueryAsync<Transaction>(
                     new CommandDefinition(
@@ -572,22 +660,33 @@ public class TransactionService : ITransactionService, IDisposable
                     throw new InvalidOperationException("One or both transactions were not found.");
                 }
 
-                // Idempotent no-op if this exact pair is already linked to each other.
-                if (debitTx.LinkedTransactionId == creditTransactionId && creditTx.LinkedTransactionId == debitTransactionId)
-                    return;
+                // Idempotent no-op if both legs already belong to the same TransferParent.
+                if (debitTx.ParentTransactionId.HasValue &&
+                    debitTx.ParentTransactionId == creditTx.ParentTransactionId)
+                {
+                    var parentFlags = await connection.QuerySingleOrDefaultAsync<ReviewFlags?>(
+                        new CommandDefinition(
+                            "SELECT ReviewStatus FROM Transactions WHERE Id = @Id;",
+                            new { Id = debitTx.ParentTransactionId.Value },
+                            transaction: transaction,
+                            cancellationToken: cancelToken));
 
-                // Conflict, Critical-Error & Structural Guards
-                if (debitTx.LinkedTransactionId.HasValue || creditTx.LinkedTransactionId.HasValue)
-                    throw new InvalidOperationException("One or both transactions are already linked to another transfer.");
+                    if (parentFlags.HasValue && parentFlags.Value.HasFlag(ReviewFlags.IsTransferParent))
+                        return;
+                }
+
+                // Structural & Conflict Guards
+                if (debitTx.ParentTransactionId.HasValue || creditTx.ParentTransactionId.HasValue ||
+                    debitTx.IsStructuralParent || creditTx.IsStructuralParent)
+                {
+                    throw new InvalidOperationException("Cannot link a split or already-linked transaction as a transfer.");
+                }
+
+                if (!debitTx.AccountId.HasValue || !creditTx.AccountId.HasValue)
+                    throw new InvalidOperationException("Transfer legs must belong to valid accounts.");
 
                 if (debitTx.AccountId == creditTx.AccountId)
                     throw new InvalidOperationException("Cannot link two transactions from the same account as a transfer.");
-
-                if (debitTx.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent) || creditTx.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent) ||
-                    debitTx.ParentTransactionId.HasValue || creditTx.ParentTransactionId.HasValue)
-                {
-                    throw new InvalidOperationException("Cannot link a split transaction as a transfer.");
-                }
 
                 if ((debitTx.ReviewStatus & CriticalErrorFlags) != 0 || (creditTx.ReviewStatus & CriticalErrorFlags) != 0)
                     throw new InvalidOperationException("Cannot link a transaction with critical errors. Fix the errors first.");
@@ -600,26 +699,82 @@ public class TransactionService : ITransactionService, IDisposable
                         $"Transfer mismatch: Debit ({debitTx.Debit:N2}) must be positive, single-sided, and equal Credit ({creditTx.Credit:N2}).");
                 }
 
-                // Cross-link both rows, apply the system Transfer tag, and clear MissingTag (8).
-                const string updateSql = @"
-                    UPDATE Transactions
-                    SET LinkedTransactionId = @LinkedId,
-                        TagId = @TagId,
-                        Memo = CASE WHEN @Memo IS NOT NULL AND @Memo != '' THEN @Memo ELSE Memo END,
-                        ReviewStatus = (ReviewStatus & ~8)
-                    WHERE Id = @TargetId;";
+                // Build human-readable, SQL-searchable summary: "FromAccount → ToAccount"
+                var accountLabels = (await connection.QueryAsync<(int Id, string? EntityName, string? AccountType)>(
+                    new CommandDefinition(
+                        "SELECT Id, EntityName, AccountType FROM Accounts WHERE Id IN (@FromId, @ToId);",
+                        new { FromId = debitTx.AccountId.Value, ToId = creditTx.AccountId.Value },
+                        transaction: transaction,
+                        cancellationToken: cancelToken)))
+                    .ToDictionary(
+                        a => a.Id,
+                        a => string.IsNullOrWhiteSpace(a.AccountType)
+                            ? (a.EntityName ?? $"Account {a.Id}")
+                            : $"{a.EntityName ?? "Account"} ({a.AccountType})");
 
+                var fromLabel = accountLabels.TryGetValue(debitTx.AccountId.Value, out var fl) ? fl : $"Account {debitTx.AccountId.Value}";
+                var toLabel = accountLabels.TryGetValue(creditTx.AccountId.Value, out var tl) ? tl : $"Account {creditTx.AccountId.Value}";
+                var summary = $"{fromLabel} → {toLabel}";
                 var trimmedMemo = string.IsNullOrWhiteSpace(memo) ? null : memo.Trim();
 
-                await connection.ExecuteAsync(new CommandDefinition(
-                    updateSql,
-                    new { LinkedId = creditTransactionId, TagId = systemTransferTagId, Memo = trimmedMemo, TargetId = debitTransactionId },
+                var minId = Math.Min(debitTransactionId, creditTransactionId);
+                var maxId = Math.Max(debitTransactionId, creditTransactionId);
+                var hash = $"XFER_PARENT_{minId}_{maxId}_{Guid.NewGuid():N}";
+
+                // 1. Insert the persisted TransferParent folder (AccountId = NULL, ImportBatchId = NULL).
+                const string insertParentSql = @"
+                INSERT INTO Transactions (
+                    Date, AccountId, Description, Source,
+                    Credit, Debit, ImportBatchId, TagId, PayeeId,
+                    TransactionHash, CreatedDate, ReviewStatus, RawAmountText,
+                    Memo, ParentTransactionId, LinkedTransactionId
+                )
+                VALUES (
+                    @Date, NULL, @Summary, @Summary,
+                    @Credit, @Debit, NULL, @TagId, NULL,
+                    @Hash, @CreatedDate, @ReviewStatus, @RawAmountText,
+                    @Memo, NULL, NULL
+                );
+                SELECT last_insert_rowid();";
+
+                var parentId = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                    insertParentSql,
+                    new
+                    {
+                        Date = debitTx.Date.ToString("yyyy-MM-dd"),
+                        Summary = summary,
+                        Credit = creditTx.Credit,
+                        Debit = debitTx.Debit,
+                        TagId = systemTransferTagId,
+                        Hash = hash,
+                        CreatedDate = DateTime.UtcNow,
+                        ReviewStatus = (int)ReviewFlags.IsTransferParent,
+                        RawAmountText = $"Transfer: {debitTx.Debit:F2}",
+                        Memo = trimmedMemo
+                    },
                     transaction: transaction,
                     cancellationToken: cancelToken));
 
+                // 2. Attach both real legs to the TransferParent, apply Transfer tag, clear MissingTag (8).
+                const string attachLegsSql = @"
+                UPDATE Transactions
+                SET ParentTransactionId = @ParentId,
+                    LinkedTransactionId = NULL,
+                    TagId = @TagId,
+                    Memo = CASE WHEN @Memo IS NOT NULL AND @Memo != '' THEN @Memo ELSE Memo END,
+                    ReviewStatus = (ReviewStatus & ~8)
+                WHERE Id IN (@DebitId, @CreditId);";
+
                 await connection.ExecuteAsync(new CommandDefinition(
-                    updateSql,
-                    new { LinkedId = debitTransactionId, TagId = systemTransferTagId, Memo = trimmedMemo, TargetId = creditTransactionId },
+                    attachLegsSql,
+                    new
+                    {
+                        ParentId = parentId,
+                        TagId = systemTransferTagId,
+                        Memo = trimmedMemo,
+                        DebitId = debitTransactionId,
+                        CreditId = creditTransactionId
+                    },
                     transaction: transaction,
                     cancellationToken: cancelToken));
             }, conn, tx, ct);
@@ -633,8 +788,9 @@ public class TransactionService : ITransactionService, IDisposable
     }
 
     /// <summary>
-    /// Removes the bidirectional LinkedTransactionId between a transfer pair so both rows can be edited freely.
-    /// Naturally idempotent: calling it on an already-unlinked row exits cleanly.
+    /// Unlinks a transfer whether the caller passes the TransferParent ID or any child leg ID.
+    /// Clears ParentTransactionId on all legs BEFORE deleting the parent so ON DELETE CASCADE
+    /// never touches real bank rows.
     /// </summary>
     public async Task UnlinkTransferAsync(
         int transactionId,
@@ -648,21 +804,47 @@ public class TransactionService : ITransactionService, IDisposable
         {
             await ExecuteWriteInTransactionAsync(async (connection, transaction, cancelToken) =>
             {
-                const string fetchSql = "SELECT Id, LinkedTransactionId FROM Transactions WHERE Id = @Id;";
+                const string fetchSql = "SELECT Id, ParentTransactionId, ReviewStatus FROM Transactions WHERE Id = @Id;";
                 var row = await connection.QuerySingleOrDefaultAsync<Transaction>(
                     new CommandDefinition(fetchSql, new { Id = transactionId }, transaction: transaction, cancellationToken: cancelToken));
 
-                if (row == null || !row.LinkedTransactionId.HasValue)
-                    return; // Already unlinked (safe no-op)
+                if (row == null)
+                    return;
 
-                const string clearSql = @"
-                    UPDATE Transactions
-                    SET LinkedTransactionId = NULL
-                    WHERE Id IN (@FirstId, @SecondId);";
+                int? transferParentId = null;
+
+                if (row.ReviewStatus.HasFlag(ReviewFlags.IsTransferParent))
+                {
+                    transferParentId = row.Id;
+                }
+                else if (row.ParentTransactionId.HasValue)
+                {
+                    var parentFlags = await connection.QuerySingleOrDefaultAsync<ReviewFlags?>(
+                        new CommandDefinition(
+                            "SELECT ReviewStatus FROM Transactions WHERE Id = @ParentId;",
+                            new { ParentId = row.ParentTransactionId.Value },
+                            transaction: transaction,
+                            cancellationToken: cancelToken));
+
+                    if (parentFlags.HasValue && parentFlags.Value.HasFlag(ReviewFlags.IsTransferParent))
+                    {
+                        transferParentId = row.ParentTransactionId.Value;
+                    }
+                }
+
+                if (!transferParentId.HasValue)
+                    return; // Already unlinked or not a transfer (safe no-op)
+
+                // CRITICAL ORDER: Detach legs first, then delete the synthetic TransferParent.
+                await connection.ExecuteAsync(new CommandDefinition(
+                    "UPDATE Transactions SET ParentTransactionId = NULL, LinkedTransactionId = NULL WHERE ParentTransactionId = @ParentId;",
+                    new { ParentId = transferParentId.Value },
+                    transaction: transaction,
+                    cancellationToken: cancelToken));
 
                 await connection.ExecuteAsync(new CommandDefinition(
-                    clearSql,
-                    new { FirstId = transactionId, SecondId = row.LinkedTransactionId.Value },
+                    "DELETE FROM Transactions WHERE Id = @ParentId;",
+                    new { ParentId = transferParentId.Value },
                     transaction: transaction,
                     cancellationToken: cancelToken));
             }, conn, tx, ct);
@@ -729,8 +911,8 @@ public class TransactionService : ITransactionService, IDisposable
                 ReviewStatus = (ReviewStatus & ~8)
             WHERE Source = @Source
               AND TagId IS NULL
-              AND LinkedTransactionId IS NULL
-              AND (ReviewStatus & 16) = 0;";
+              AND ParentTransactionId IS NULL
+              AND (ReviewStatus & 80) = 0;";
 
         try
         {
@@ -755,6 +937,61 @@ public class TransactionService : ITransactionService, IDisposable
         }
     }
 
+    public Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(
+    IReadOnlyList<int> parentIds,
+    IDbConnection? conn = null,
+    IDbTransaction? tx = null,
+    CancellationToken ct = default)
+    => GetChildrenByParentIdsAsync(parentIds, conn, tx, ct);
+
+    public async Task<IReadOnlyList<Transaction>> GetChildrenByParentIdsAsync(
+        IReadOnlyList<int> parentIds,
+        IDbConnection? conn = null,
+        IDbTransaction? tx = null,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (parentIds == null || parentIds.Count == 0)
+            return Array.Empty<Transaction>();
+
+        try
+        {
+            var distinctIds = parentIds.Distinct().ToList();
+            var sql = $@"
+            SELECT {TransactionSelectColumns}
+            FROM Transactions t
+            WHERE t.ParentTransactionId IN @ParentIds
+            ORDER BY t.ParentTransactionId ASC,
+                     CASE WHEN t.Debit > 0 THEN 0 ELSE 1 END ASC,
+                     t.Id ASC;";
+
+            async Task<IReadOnlyList<Transaction>> FetchChunkedAsync(
+                IDbConnection connection, IDbTransaction? transaction, CancellationToken cancelToken)
+            {
+                var results = new List<Transaction>(distinctIds.Count * 2);
+                foreach (var chunk in distinctIds.Chunk(SqliteInClauseChunkSize))
+                {
+                    var rows = await connection.QueryAsync<Transaction>(
+                        new CommandDefinition(sql, new { ParentIds = chunk }, transaction: transaction, cancellationToken: cancelToken));
+                    results.AddRange(rows);
+                }
+                return results;
+            }
+
+            if (conn != null)
+                return await FetchChunkedAsync(conn, tx, ct);
+
+            return await _database.ExecuteWithRetryAsync(
+                (connection, cancelToken) => FetchChunkedAsync(connection, null, cancelToken), ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch child transactions for {Count} parent IDs.", parentIds.Count);
+            throw;
+        }
+    }
+
     public async Task<decimal> GetTotalGlobalBalanceAsync(CancellationToken ct = default)
     {
         try
@@ -762,8 +999,8 @@ public class TransactionService : ITransactionService, IDisposable
             return await _database.ExecuteWithRetryAsync(async (conn, cancelToken) =>
             {
                 // ROUND(..., 2) prevents tiny IEEE-754 floating-point dust (e.g., 1250.0000000000002).
-                // Excludes Split Parents ((ReviewStatus & 16) = 0) so split amounts are never double-counted.
-                const string sql = "SELECT ROUND(COALESCE(SUM(Credit - Debit), 0), 2) FROM Transactions WHERE (ReviewStatus & 16) = 0;";
+                // Excludes Split Parents ((ReviewStatus & 80) = 0) so split amounts are never double-counted.
+                const string sql = "SELECT ROUND(COALESCE(SUM(Credit - Debit), 0), 2) FROM Transactions WHERE (ReviewStatus & 80) = 0;";
                 return await conn.ExecuteScalarAsync<decimal>(new CommandDefinition(sql, cancellationToken: cancelToken));
             }, ct);
         }
@@ -785,7 +1022,7 @@ public class TransactionService : ITransactionService, IDisposable
                 const string sql = @"
                     SELECT ROUND(COALESCE(SUM(Credit - Debit), 0), 2)
                     FROM Transactions
-                    WHERE (ReviewStatus & 16) = 0
+                    WHERE (ReviewStatus & 80) = 0
                       AND AccountId IN @AccountIds;";
                 return await conn.ExecuteScalarAsync<decimal>(
                     new CommandDefinition(sql, new { AccountIds = accountIds }, cancellationToken: cancelToken));
@@ -795,46 +1032,6 @@ public class TransactionService : ITransactionService, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to calculate total balance for accounts: {AccountIds}.", string.Join(",", accountIds));
-            throw;
-        }
-    }
-
-    public async Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(
-        IReadOnlyList<int> parentIds,
-        IDbConnection? conn = null,
-        IDbTransaction? tx = null,
-        CancellationToken ct = default)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (parentIds == null || parentIds.Count == 0)
-            return Array.Empty<Transaction>();
-
-        try
-        {
-            var sql = $@"
-                SELECT {TransactionSelectColumns}
-                FROM Transactions t
-                WHERE t.ParentTransactionId IN @ParentIds
-                ORDER BY t.ParentTransactionId ASC, t.Id ASC;";
-
-            if (conn != null)
-            {
-                var rows = await conn.QueryAsync<Transaction>(
-                    new CommandDefinition(sql, new { ParentIds = parentIds }, transaction: tx, cancellationToken: ct));
-                return rows.ToList();
-            }
-
-            return await _database.ExecuteWithRetryAsync(async (connection, cancelToken) =>
-            {
-                var rows = await connection.QueryAsync<Transaction>(
-                    new CommandDefinition(sql, new { ParentIds = parentIds }, cancellationToken: cancelToken));
-                return (IReadOnlyList<Transaction>)rows.ToList();
-            }, ct);
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to fetch split children for parent IDs: {ParentIds}.", string.Join(",", parentIds));
             throw;
         }
     }
@@ -961,13 +1158,21 @@ public class TransactionService : ITransactionService, IDisposable
 
         if (args.BatchIds is { Count: > 0 })
         {
-            conditions.Add("t.ImportBatchId IN @BatchIds");
+            conditions.Add(@"(t.ImportBatchId IN @BatchIds OR EXISTS (
+                SELECT 1 FROM Transactions c
+                WHERE c.ParentTransactionId = t.Id
+                AND c.ImportBatchId IN @BatchIds
+            ))");
             parameters.Add("@BatchIds", args.BatchIds);
         }
 
         if (args.AccountIds is { Count: > 0 })
         {
-            conditions.Add("t.AccountId IN @AccountIds");
+            conditions.Add(@"(t.AccountId IN @AccountIds OR EXISTS (
+                SELECT 1 FROM Transactions c
+                WHERE c.ParentTransactionId = t.Id
+                AND c.AccountId IN @AccountIds
+            ))");
             parameters.Add("@AccountIds", args.AccountIds);
         }
 
@@ -1030,11 +1235,10 @@ public class TransactionService : ITransactionService, IDisposable
         }
         else if (args.IsTriageMode.HasValue && args.IsTriageMode.Value)
         {
-            // Ignore IsSplitParent (16) so cleanly split parents do not show up as errors.
-            conditions.Add(@"((t.ReviewStatus & ~16) > 0 OR EXISTS (
+            conditions.Add(@"((t.ReviewStatus & ~80) > 0 OR EXISTS (
                 SELECT 1 FROM Transactions c
                 WHERE c.ParentTransactionId = t.Id
-                  AND (c.ReviewStatus & ~16) > 0
+                AND (c.ReviewStatus & ~80) > 0
             ))");
         }
 
@@ -1057,7 +1261,7 @@ public class TransactionService : ITransactionService, IDisposable
         }
         else if (args.TypeFilter == TransactionTypeFilter.TransfersOnly)
         {
-            conditions.Add("t.LinkedTransactionId IS NOT NULL");
+            conditions.Add("(t.ReviewStatus & 64) = 64");
         }
 
         return (conditions, parameters);

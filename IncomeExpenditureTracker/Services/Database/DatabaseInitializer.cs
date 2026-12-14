@@ -1,5 +1,6 @@
 using Dapper;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -279,25 +280,23 @@ public class DatabaseInitializer : IDatabaseInitializer
                     ON Transactions(LinkedTransactionId)
                     WHERE LinkedTransactionId IS NOT NULL;
 
-                -- 8. Partial index for Retroactive Tag Sweeps: only indexes untagged, non-transfer,
-                --    non-split-parent rows so bulk sweeps don't scan already-categorized history.
+                -- 8. Partial index for Retroactive Tag Sweeps: excludes split parents (16),
+                --    transfer parents (64), and any child rows (split lines / transfer legs).
                 CREATE INDEX IF NOT EXISTS idx_transactions_sweep_tag
                     ON Transactions(Source)
-                    WHERE TagId IS NULL AND LinkedTransactionId IS NULL AND (ReviewStatus & 16) = 0;
+                    WHERE TagId IS NULL AND ParentTransactionId IS NULL AND (ReviewStatus & 80) = 0;
 
-                ------------------------------------------------------------
-                -- RUNNING BALANCE VIEW
-                ------------------------------------------------------------
-                -- Uses CREATE VIEW IF NOT EXISTS (instead of DROP + CREATE) so the app
-                -- doesn't rewrite the database schema on every startup.
-                -- Excludes Split Parents ((ReviewStatus & 16) = 0) so split amounts
-                -- are never counted twice.
-                ------------------------------------------------------------
+                -- 9. Covering partial index for child lookups when filtering by AccountId.
+                CREATE INDEX IF NOT EXISTS idx_transactions_parent_account
+                    ON Transactions(ParentTransactionId, AccountId)
+                    WHERE ParentTransactionId IS NOT NULL;
 
+                -- Running Balance View: excludes both Split Parents (16) and Transfer Parents (64)
+                -- so structural parent rows are never summed into account balances.
                 CREATE VIEW IF NOT EXISTS vw_TransactionBalances AS
                 SELECT
                     t.*,
-                    SUM(CASE WHEN (t.ReviewStatus & 16) = 0 THEN (t.Credit - t.Debit) ELSE 0 END) OVER (
+                    SUM(CASE WHEN (t.ReviewStatus & 80) = 0 THEN (t.Credit - t.Debit) ELSE 0 END) OVER (
                         PARTITION BY t.AccountId
                         ORDER BY t.Date ASC, t.Id ASC
                     ) AS RunningBalance
@@ -322,6 +321,8 @@ public class DatabaseInitializer : IDatabaseInitializer
 
                 // Execute schema DDL asynchronously
                 await connection.ExecuteAsync(schemaDdl);
+
+                await ApplySchemaMigrationsAsync();
             }, CancellationToken.None);
 
             // Seed the system fallback "Misc" tag (ID 999) used for safe re-parenting when a tag is deleted
@@ -428,6 +429,150 @@ public class DatabaseInitializer : IDatabaseInitializer
             throw;
         }
     }
+
+
+    private const int CurrentSchemaVersion = 2;
+
+    private async Task ApplySchemaMigrationsAsync()
+    {
+        var currentVersion = await _database.ExecuteWithRetryAsync(
+            (conn, ct) => conn.ExecuteScalarAsync<int>("PRAGMA user_version;"),
+            CancellationToken.None);
+
+        if (currentVersion >= CurrentSchemaVersion)
+            return;
+
+        _logger.LogInformation(
+            "Migrating database schema from v{OldVersion} to v{NewVersion} (Persisted Transfer Parents)...",
+            currentVersion, CurrentSchemaVersion);
+
+        await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, ct) =>
+        {
+            if (currentVersion < 2)
+            {
+                await MigrateLegacyTransfersToParentsAsync(conn, tx);
+
+                // Refresh view and partial indexes on existing v0/v1 vaults.
+                await conn.ExecuteAsync(@"
+                DROP VIEW IF EXISTS vw_TransactionBalances;
+                CREATE VIEW vw_TransactionBalances AS
+                SELECT
+                    t.*,
+                    SUM(CASE WHEN (t.ReviewStatus & 80) = 0 THEN (t.Credit - t.Debit) ELSE 0 END) OVER (
+                        PARTITION BY t.AccountId
+                        ORDER BY t.Date ASC, t.Id ASC
+                    ) AS RunningBalance
+                FROM Transactions t;
+
+                DROP INDEX IF EXISTS idx_transactions_sweep_tag;
+                CREATE INDEX idx_transactions_sweep_tag
+                    ON Transactions(Source)
+                    WHERE TagId IS NULL AND ParentTransactionId IS NULL AND (ReviewStatus & 80) = 0;
+
+                CREATE INDEX IF NOT EXISTS idx_transactions_parent_account
+                    ON Transactions(ParentTransactionId, AccountId)
+                    WHERE ParentTransactionId IS NOT NULL;
+            ", transaction: tx);
+            }
+
+            await conn.ExecuteAsync($"PRAGMA user_version = {CurrentSchemaVersion};", transaction: tx);
+        }, CancellationToken.None);
+
+        _logger.LogInformation("Database schema migration to v{NewVersion} completed.", CurrentSchemaVersion);
+    }
+
+
+#pragma warning disable CS0618 // Legacy migration intentionally reads LinkedTransactionId
+    private static async Task MigrateLegacyTransfersToParentsAsync(
+        System.Data.IDbConnection conn,
+        System.Data.IDbTransaction tx)
+    {
+        var legacyLegs = (await conn.QueryAsync<Transaction>(@"
+        SELECT * FROM Transactions
+        WHERE LinkedTransactionId IS NOT NULL
+        ORDER BY Id ASC;", transaction: tx)).ToList();
+
+        if (legacyLegs.Count == 0)
+            return;
+
+        var accountsById = (await conn.QueryAsync<(int Id, string? EntityName, string? AccountType)>(
+            "SELECT Id, EntityName, AccountType FROM Accounts;", transaction: tx))
+            .ToDictionary(
+                a => a.Id,
+                a => string.IsNullOrWhiteSpace(a.AccountType)
+                    ? (a.EntityName ?? $"Account {a.Id}")
+                    : $"{a.EntityName ?? "Account"} ({a.AccountType})");
+
+        var byId = legacyLegs.ToDictionary(t => t.Id);
+        var visited = new HashSet<int>();
+
+        foreach (var leg in legacyLegs)
+        {
+            if (visited.Contains(leg.Id) || !leg.LinkedTransactionId.HasValue)
+                continue;
+
+            if (!byId.TryGetValue(leg.LinkedTransactionId.Value, out var counterpart))
+            {
+                // Broken one-sided link: clear it so it doesn't stay orphaned.
+                await conn.ExecuteAsync(
+                    "UPDATE Transactions SET LinkedTransactionId = NULL WHERE Id = @Id;",
+                    new { leg.Id }, transaction: tx);
+                visited.Add(leg.Id);
+                continue;
+            }
+
+            visited.Add(leg.Id);
+            visited.Add(counterpart.Id);
+
+            var (debitLeg, creditLeg) = leg.Debit > 0m ? (leg, counterpart) : (counterpart, leg);
+            var fromLabel = debitLeg.AccountId.HasValue && accountsById.TryGetValue(debitLeg.AccountId.Value, out var f)
+                ? f : $"Account {debitLeg.AccountId}";
+            var toLabel = creditLeg.AccountId.HasValue && accountsById.TryGetValue(creditLeg.AccountId.Value, out var t)
+                ? t : $"Account {creditLeg.AccountId}";
+
+            var summary = $"{fromLabel} → {toLabel}";
+            var minId = Math.Min(debitLeg.Id, creditLeg.Id);
+            var maxId = Math.Max(debitLeg.Id, creditLeg.Id);
+            var hash = $"XFER_PARENT_{minId}_{maxId}";
+
+            var parentId = await conn.ExecuteScalarAsync<int>(@"
+            INSERT INTO Transactions (
+                Date, AccountId, Description, Source,
+                Credit, Debit, ImportBatchId, TagId, PayeeId,
+                TransactionHash, ReviewStatus, RawAmountText,
+                Memo, ParentTransactionId, LinkedTransactionId
+            )
+            VALUES (
+                @Date, NULL, @Summary, @Summary,
+                @Credit, @Debit, NULL, @TagId, NULL,
+                @Hash, @ReviewStatus, @RawAmountText,
+                @Memo, NULL, NULL
+            );
+            SELECT last_insert_rowid();",
+                new
+                {
+                    Date = debitLeg.Date.ToString("yyyy-MM-dd"),
+                    Summary = summary,
+                    Credit = creditLeg.Credit,
+                    Debit = debitLeg.Debit,
+                    TagId = debitLeg.TagId ?? creditLeg.TagId,
+                    Hash = hash,
+                    ReviewStatus = (int)ReviewFlags.IsTransferParent,
+                    RawAmountText = $"Transfer: {debitLeg.Debit:F2}",
+                    Memo = !string.IsNullOrWhiteSpace(debitLeg.Memo) ? debitLeg.Memo : creditLeg.Memo
+                }, transaction: tx);
+
+            await conn.ExecuteAsync(@"
+            UPDATE Transactions
+            SET ParentTransactionId = @ParentId,
+                LinkedTransactionId = NULL
+            WHERE Id IN (@DebitId, @CreditId);",
+                new { ParentId = parentId, DebitId = debitLeg.Id, CreditId = creditLeg.Id },
+                transaction: tx);
+        }
+    }
+
+#pragma warning restore CS0618
 
 #if DEBUG
     private static async Task SeedTransferTestPairAsync(System.Data.IDbConnection connection)

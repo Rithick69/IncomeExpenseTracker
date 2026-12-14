@@ -29,71 +29,50 @@ public enum StagedOperationType
 /// <summary>
 /// ViewModel for the StagingReviewModal - a full-screen overlay for reviewing staged transaction updates
 /// before committing them to the database atomically.
-/// This is "The Checkout Cart" for transaction corrections.
+/// Maintains O(1) lookup indexes over StagedCorrections for fast guard checks and off-thread grid hydration.
 /// </summary>
 public partial class StagingReviewModalViewModel : ViewModelBase
 {
     private readonly ITransactionReviewOrchestrator _orchestrator;
     private readonly IMasterDataOrchestrator _masterDataOrchestrator;
 
+    // O(1) internal indexes kept in sync with StagedCorrections
+    private readonly Dictionary<int, TransactionCorrectionRowViewModel> _byAffectedTxId = new();
+    private readonly Dictionary<int, TransactionCorrectionRowViewModel> _editsByTxId = new();
+    private bool _isBatchUpdating;
+
     // =============================================================================
     // MODAL VISIBILITY & CONTROL
     // =============================================================================
 
-    /// <summary>
-    /// Controls the visibility of the modal overlay.
-    /// Bound to the IsVisible property of the modal in the View.
-    /// </summary>
     [ObservableProperty]
     private bool _isVisible = false;
 
-    /// <summary>
-    /// Guards against duplicate submissions while a batch commit is in flight.
-    /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanCommit))]
     private bool _isCommitting = false;
 
     /// <summary>
     /// Flattened view of StagedCorrections + any Split/Transfer child preview lines.
-    /// Bound to the Staging Modal DataGrid instead of RowDetailsTemplate to eliminate empty ghost rows.
+    /// Uses RangeObservableCollection to emit a single Reset instead of item-by-item churn.
     /// </summary>
-    public ObservableCollection<TransactionCorrectionRowViewModel> DisplayRows { get; } = new();
+    public RangeObservableCollection<TransactionCorrectionRowViewModel> DisplayRows { get; } = new();
 
     // =============================================================================
     // STAGED CORRECTIONS DATA
     // =============================================================================
 
-    /// <summary>
-    /// Collection of staged transaction corrections to be reviewed and committed.
-    /// Each item represents a delta (original vs. corrected) or a staged Split/RevertSplit/Transfer action.
-    /// </summary>
     public ObservableCollection<TransactionCorrectionRowViewModel> StagedCorrections { get; } = new();
 
-    /// <summary>Total count of staged edits shown in the header badge and footer summary.</summary>
     public int TotalEditsCount => StagedCorrections.Count;
-
-    /// <summary>Controls whether the Commit and Discard buttons are enabled.</summary>
     public bool CanCommit => TotalEditsCount > 0 && !IsCommitting;
 
-    /// <summary>Computed summary text for the footer.</summary>
     public string FooterSummary => IsCommitting
         ? $"Committing {TotalEditsCount} staged changes..."
         : $"Total Edits: {TotalEditsCount} | Ready to Commit";
 
-    /// <summary>Callback invoked to hide the embedded overlay in TransactionReviewViewModel.</summary>
     public Action? CloseAction { get; set; }
-
-    /// <summary>
-    /// Callback invoked after a successful commit.
-    /// The bool argument is true only when a new Tag or Payee was created during commit,
-    /// allowing the parent ledger to skip reloading all 5 MasterData tables when unnecessary.
-    /// </summary>
     public Func<bool, Task>? OnCommitCompletedAsync { get; set; }
-
-    /// <summary>
-    /// Callback invoked after discarding one or all staged changes so the ledger reverts in-memory row values.
-    /// </summary>
     public Func<Task>? OnDiscardCompletedAsync { get; set; }
 
     // =============================================================================
@@ -109,32 +88,112 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
         _masterDataOrchestrator = masterDataOrchestrator ?? throw new ArgumentNullException(nameof(masterDataOrchestrator));
 
-        // Keep footer count and commit availability synced whenever the parent ViewModel adds/removes rows
         StagedCorrections.CollectionChanged += OnStagedCorrectionsCollectionChanged;
     }
 
-    private void OnStagedCorrectionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    // =============================================================================
+    // O(1) STAGING INDEXES, BATCH MUTATIONS & SNAPSHOTS
+    // =============================================================================
+
+    /// <summary>
+    /// Executes multiple StagedCorrections mutations while deferring index & DisplayRows rebuilds
+    /// until the batch finishes (turns O(N^2) bulk staging into O(N)).
+    /// </summary>
+    public void ExecuteBatch(Action batchAction)
     {
-        RebuildDisplayRows();
-        OnPropertyChanged(nameof(TotalEditsCount));
-        OnPropertyChanged(nameof(FooterSummary));
-        OnPropertyChanged(nameof(CanCommit));
+        ArgumentNullException.ThrowIfNull(batchAction);
+        _isBatchUpdating = true;
+        try
+        {
+            batchAction();
+        }
+        finally
+        {
+            _isBatchUpdating = false;
+            RebuildIndexesAndDisplayRows();
+        }
     }
 
-    private void RebuildDisplayRows()
+    /// <summary>O(1) lookup for an existing staged Edit on a transaction.</summary>
+    public bool TryGetStagedEdit(int transactionId, out TransactionCorrectionRowViewModel? edit)
+        => _editsByTxId.TryGetValue(transactionId, out edit);
+
+    /// <summary>Removes any staged operation touching any of the provided transaction IDs.</summary>
+    public void RemoveOperationsForIds(params int[] transactionIds)
     {
-        DisplayRows.Clear();
+        if (transactionIds == null || transactionIds.Length == 0) return;
+
+        var toRemove = new HashSet<TransactionCorrectionRowViewModel>();
+        foreach (var id in transactionIds)
+        {
+            if (_byAffectedTxId.TryGetValue(id, out var existing))
+                toRemove.Add(existing);
+        }
+
+        if (toRemove.Count == 0) return;
+
+        foreach (var item in toRemove)
+            StagedCorrections.Remove(item);
+    }
+
+    /// <summary>Returns an immutable snapshot of staged edits safe to pass into Task.Run.</summary>
+    public Dictionary<int, TransactionCorrectionRowViewModel> GetStagedEditsSnapshot()
+        => new(_editsByTxId);
+
+    /// <summary>Returns an immutable snapshot of all affected transaction IDs safe to pass into Task.Run.</summary>
+    public HashSet<int> GetAffectedTransactionIdsSnapshot()
+        => new(_byAffectedTxId.Keys);
+
+    /// <summary>O(1): True if the row already has ANY staged operation.</summary>
+    public bool HasAnyStagedOperation(int transactionId)
+        => _byAffectedTxId.ContainsKey(transactionId);
+
+    /// <summary>
+    /// O(1): True if the row has a structural staged operation (Split, RevertSplit, Link/Unlink Transfer)
+    /// that must not be silently overwritten by a Bulk Edit.
+    /// </summary>
+    public bool HasConflictingStagedOperation(int transactionId)
+        => _byAffectedTxId.TryGetValue(transactionId, out var op) &&
+           op.OperationType != StagedOperationType.Edit;
+
+    private void OnStagedCorrectionsCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_isBatchUpdating) return;
+        RebuildIndexesAndDisplayRows();
+    }
+
+    private void RebuildIndexesAndDisplayRows()
+    {
+        _byAffectedTxId.Clear();
+        _editsByTxId.Clear();
+
+        var flattened = new List<TransactionCorrectionRowViewModel>(StagedCorrections.Count * 2);
 
         foreach (var item in StagedCorrections)
         {
-            DisplayRows.Add(item);
+            // Index primary ID, linked counterpart ID, and any additional affected leg/child IDs.
+            _byAffectedTxId[item.TransactionId] = item;
+
+            if (item.LinkedCreditTransactionId.HasValue)
+                _byAffectedTxId[item.LinkedCreditTransactionId.Value] = item;
+
+            if (item.AffectedTransactionIds is { Count: > 0 })
+            {
+                foreach (var affectedId in item.AffectedTransactionIds)
+                    _byAffectedTxId[affectedId] = item;
+            }
+
+            if (item.OperationType == StagedOperationType.Edit)
+                _editsByTxId[item.TransactionId] = item;
+
+            flattened.Add(item);
 
             if (item.HasSplitPreviewLines && item.SplitPreviewLines != null)
             {
                 for (int i = 0; i < item.SplitPreviewLines.Count; i++)
                 {
                     var child = item.SplitPreviewLines[i];
-                    DisplayRows.Add(new TransactionCorrectionRowViewModel
+                    flattened.Add(new TransactionCorrectionRowViewModel
                     {
                         TransactionId = item.TransactionId,
                         Date = item.Date,
@@ -150,29 +209,11 @@ public partial class StagingReviewModalViewModel : ViewModelBase
                 }
             }
         }
-    }
 
-    // =============================================================================
-    // SINGLE-OP-PER-ROW GUARD HELPERS
-    // =============================================================================
-
-    /// <summary>True if the row already has ANY staged operation (Edit, Split, RevertSplit, Link/Unlink Transfer).</summary>
-    public bool HasAnyStagedOperation(int transactionId)
-    {
-        return StagedCorrections.Any(c =>
-            c.TransactionId == transactionId ||
-            c.LinkedCreditTransactionId == transactionId);
-    }
-
-    /// <summary>
-    /// True if the row has a structural staged operation (Split, RevertSplit, LinkTransfer, UnlinkTransfer)
-    /// that must not be silently overwritten by a Bulk Edit.
-    /// </summary>
-    public bool HasConflictingStagedOperation(int transactionId)
-    {
-        return StagedCorrections.Any(c =>
-            c.OperationType != StagedOperationType.Edit &&
-            (c.TransactionId == transactionId || c.LinkedCreditTransactionId == transactionId));
+        DisplayRows.ReplaceAll(flattened);
+        OnPropertyChanged(nameof(TotalEditsCount));
+        OnPropertyChanged(nameof(FooterSummary));
+        OnPropertyChanged(nameof(CanCommit));
     }
 
     // =============================================================================
@@ -202,9 +243,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         Broker.Send(new ToastNotificationMessage("Staged change discarded.", NotificationType.Info));
 
         if (OnDiscardCompletedAsync != null)
-        {
             await OnDiscardCompletedAsync();
-        }
 
         if (StagedCorrections.Count == 0)
         {
@@ -229,18 +268,14 @@ public partial class StagingReviewModalViewModel : ViewModelBase
             NotificationType.Info));
 
         if (OnDiscardCompletedAsync != null)
-        {
             await OnDiscardCompletedAsync();
-        }
 
         IsVisible = false;
         CloseAction?.Invoke();
     }
 
     /// <summary>
-    /// Commits all staged operations (Edits, Splits, Revert Splits, Unlink Transfers, and Transfer Links)
-    /// inside a single atomic SQLite transaction via CommitStagedBatchAsync.
-    /// Resolves/creates any new Tags or Payees right here so Discarding never leaves orphaned records.
+    /// Commits all pending staged changes and updates the ledger view.
     /// </summary>
     [RelayCommand]
     private async Task CommitUpdatesAsync()
@@ -318,7 +353,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
             {
                 edits.Add(new TransactionCorrectionDTO
                 {
-                    TransactionId = (int)row.TransactionId,
+                    TransactionId = row.TransactionId,
                     Date = row.Date,
                     Debit = row.CorrectedDebit,
                     Credit = row.CorrectedCredit,
@@ -358,7 +393,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
                     });
                 }
 
-                splits.Add(((int)splitRow.TransactionId, children));
+                splits.Add((splitRow.TransactionId, children));
             }
 
             // 3. Resolve system "Transfer" tag once for all staged transfer links
@@ -367,7 +402,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
             {
                 var tagName = string.IsNullOrWhiteSpace(transferRow.NewTag) ? "Transfer" : transferRow.NewTag.Trim();
                 int transferTagId = (await ResolveTagIdAsync(tagName))!.Value;
-                transfers.Add(((int)transferRow.TransactionId, transferRow.LinkedCreditTransactionId!.Value, transferTagId, transferRow.NewMemo));
+                transfers.Add((transferRow.TransactionId, transferRow.LinkedCreditTransactionId!.Value, transferTagId, transferRow.NewMemo));
             }
 
             var request = new StagedBatchRequest
@@ -376,16 +411,15 @@ public partial class StagingReviewModalViewModel : ViewModelBase
                 Splits = splits,
                 RevertSplitParentIds = pendingItems
                     .Where(x => x.OperationType == StagedOperationType.RevertSplit)
-                    .Select(x => (int)x.TransactionId)
+                    .Select(x => x.TransactionId)
                     .ToList(),
                 UnlinkTransferIds = pendingItems
                     .Where(x => x.OperationType == StagedOperationType.UnlinkTransfer)
-                    .Select(x => (int)x.TransactionId)
+                    .Select(x => x.TransactionId)
                     .ToList(),
                 Transfers = transfers
             };
 
-            // Single all-or-nothing SQLite transaction
             await _orchestrator.CommitStagedBatchAsync(request);
 
             int committedCount = pendingItems.Count;
@@ -396,9 +430,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
                 NotificationType.Success));
 
             if (OnCommitCompletedAsync != null)
-            {
                 await OnCommitCompletedAsync(taxonomyCreated);
-            }
 
             IsVisible = false;
             CloseAction?.Invoke();
@@ -406,7 +438,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         }
         catch (InvalidOperationException)
         {
-            // Orchestrator already broadcasted the specific warning toast; keep modal open for user correction
+            // Orchestrator already broadcasted the specific warning toast; keep modal open
         }
         catch (OperationCanceledException)
         {
@@ -414,7 +446,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
         }
         catch (Exception)
         {
-            // Orchestrator already logged and broadcasted CrudErrorMessage; keep modal open for retry without double-toasting
+            // Orchestrator already logged and broadcasted CrudErrorMessage
         }
         finally
         {
@@ -441,7 +473,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 /// </summary>
 public class TransactionCorrectionRowViewModel : ObservableObject
 {
-    private long _transactionId;
+    private int _transactionId;
     private DateTime _date;
     private string _originalMerchant = string.Empty;
     private string? _newPayee;
@@ -451,7 +483,7 @@ public class TransactionCorrectionRowViewModel : ObservableObject
     private decimal _originalCredit;
     private decimal _correctedCredit;
 
-    public long TransactionId { get => _transactionId; set => SetProperty(ref _transactionId, value); }
+    public int TransactionId { get => _transactionId; set => SetProperty(ref _transactionId, value); }
     public DateTime Date { get => _date; set => SetProperty(ref _date, value); }
     public string OriginalMerchant { get => _originalMerchant; set => SetProperty(ref _originalMerchant, value); }
     public string? NewPayee { get => _newPayee; set => SetProperty(ref _newPayee, value); }
@@ -476,43 +508,29 @@ public class TransactionCorrectionRowViewModel : ObservableObject
     // =========================================================================
 
     public StagedOperationType OperationType { get; set; } = StagedOperationType.Edit;
-
-    /// <summary>Human-readable summary shown in the Staging Modal (e.g., "Split into 3 lines").</summary>
     public string ActionSummary { get; set; } = "Edit";
-
-    /// <summary>Sanitized source string used for retroactive payee/tag sweeps.</summary>
     public string Source { get; set; } = string.Empty;
-
-    /// <summary>Raw bank description used for background tag rule learning and split child descriptions.</summary>
     public string RawDescription { get; set; } = string.Empty;
-
-    /// <summary>Persisted Memo edit for standard Edit operations.</summary>
     public string? NewMemo { get; set; }
-
-    /// <summary>True when editing a child row of a split transaction (prevents retroactive sweeps & AI learning).</summary>
     public bool IsSplitChild { get; set; }
 
-    /// <summary>Human-readable & raw child split lines shown beneath the parent row in the Staging Modal.</summary>
     public List<StagedSplitChildPreview>? SplitPreviewLines { get; set; }
 
-    /// <summary>Controls visibility of the nested split breakdown inside DataGrid.RowDetailsTemplate.</summary>
     public bool HasSplitPreviewLines =>
         (OperationType == StagedOperationType.Split || OperationType == StagedOperationType.LinkTransfer) &&
         SplitPreviewLines is { Count: > 0 };
 
-    /// <summary>Counterpart transaction ID when OperationType == LinkTransfer or UnlinkTransfer.</summary>
     public int? LinkedCreditTransactionId { get; set; }
 
-    /// <summary>Updated ReviewStatus flags for immediate visual preview in the ledger.</summary>
+    /// <summary>
+    /// All transaction IDs affected by a multi-row operation (e.g., TransferParent + all legs,
+    /// or SplitParent + all children) so O(1) conflict checks and draft stripes cover every row.
+    /// </summary>
+    public List<int>? AffectedTransactionIds { get; set; }
+
     public ReviewFlags ReviewStatus { get; set; } = ReviewFlags.None;
-
-    /// <summary>True for flattened Split/Transfer child preview lines in the Staging Modal.</summary>
     public bool IsChildPreviewRow { get; init; }
-
-    /// <summary>True on the final preview line of a Split/Transfer so the Indigo L-border closes cleanly.</summary>
     public bool IsLastChildPreviewRow { get; init; }
-
-    /// <summary>Hides repeating dates on indented child preview rows.</summary>
     public string DateDisplay => IsChildPreviewRow ? string.Empty : Date.ToString("dd-MMM-yyyy");
 }
 

@@ -44,14 +44,25 @@ public partial class TransactionRowViewModel : ObservableObject
         ReviewFlags.MissingPayee | ReviewFlags.MissingTag;
 
     [ObservableProperty] private int _id;
-    [ObservableProperty] private int _accountId;
+    [ObservableProperty] private int? _accountId;
     [ObservableProperty] private bool _isSelected;
     [ObservableProperty] private bool _isStaged;
-    [ObservableProperty] private DateTime _date;
-    [ObservableProperty] private string _accountName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveGroupDate))]
+    private DateTime _date;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveGroupAccount))]
+    private string _accountName = string.Empty;
+
     [ObservableProperty] private string _sanitizedSource = string.Empty;
     [ObservableProperty] private string _rawDescription = string.Empty;
-    [ObservableProperty] private string? _payeeName;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveGroupPayee))]
+    private string? _payeeName;
+
     [ObservableProperty] private string? _tagName;
     [ObservableProperty] private decimal _debit;
     [ObservableProperty] private decimal _credit;
@@ -60,20 +71,33 @@ public partial class TransactionRowViewModel : ObservableObject
     [ObservableProperty] private string? _memo;
 
     // =========================================================================
+    // GROUP-SAFE EXPANSION KEYS (Used by DataGridCollectionView GroupDescriptions)
+    // =========================================================================
+
+    private DateTime? _parentGroupDate;
+    private string? _parentGroupPayee;
+    private string? _parentGroupAccount;
+
+    public DateTime EffectiveGroupDate => _parentGroupDate ?? Date;
+    public string EffectiveGroupPayee => _parentGroupPayee ?? PayeeName ?? string.Empty;
+    public string EffectiveGroupAccount => _parentGroupAccount ?? AccountName;
+
+    public void InheritGroupingFrom(TransactionRowViewModel parent)
+    {
+        _parentGroupDate = parent.Date;
+        _parentGroupPayee = parent.PayeeName ?? string.Empty;
+        _parentGroupAccount = parent.AccountName;
+
+        OnPropertyChanged(nameof(EffectiveGroupDate));
+        OnPropertyChanged(nameof(EffectiveGroupPayee));
+        OnPropertyChanged(nameof(EffectiveGroupAccount));
+    }
+
+    // =========================================================================
     // SHARED EXPANDABLE TREE STATE (Splits, Linked Transfers & Future Groups)
     // =========================================================================
 
-    /// <summary>
-    /// True for purely visual grouping rows (e.g., Linked Transfer header) that do NOT exist in SQLite.
-    /// Hides Select/Edit/Debit/Credit cells so it acts cleanly as an expandable label.
-    /// </summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanSelectRow))]
-    [NotifyPropertyChangedFor(nameof(HasChildren))]
-    [NotifyPropertyChangedFor(nameof(GroupBadgeText))]
-    private bool _isVirtualGroupHeader;
-
-    /// <summary>True for any expanded child row nested under a Split Parent or Transfer Group Header.</summary>
+    /// <summary>True for any expanded child row nested under a Split Parent or Transfer Parent.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSelectRow))]
     private bool _isChildRow;
@@ -81,6 +105,15 @@ public partial class TransactionRowViewModel : ObservableObject
     /// <summary>True on the final child row of a group so the UI closes the Indigo L-border beneath it.</summary>
     [ObservableProperty]
     private bool _isLastChildRow;
+
+    /// <summary>True when this child row is a bank leg under a persisted TransferParent.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSplitChild))]
+    [NotifyPropertyChangedFor(nameof(IsTransfer))]
+    [NotifyPropertyChangedFor(nameof(StatusIcon))]
+    [NotifyPropertyChangedFor(nameof(StatusColor))]
+    [NotifyPropertyChangedFor(nameof(StatusTooltip))]
+    private bool _isTransferLeg;
 
     /// <summary>Child rows expanded directly underneath this row in the DataGrid.</summary>
     public ObservableCollection<TransactionRowViewModel> ChildRows { get; } = new();
@@ -90,11 +123,15 @@ public partial class TransactionRowViewModel : ObservableObject
     private bool _isExpanded;
 
     public bool HasChildren => ChildRows.Count > 0;
-    public bool CanSelectRow => !IsChildRow && !IsVirtualGroupHeader;
+
+    /// <summary>Backward-compatible XAML alias for persisted TransferParent folder rows.</summary>
+    public bool IsVirtualGroupHeader => IsTransferParent;
+
+    public bool CanSelectRow => !IsChildRow && !IsTransferParent;
     public string ExpandToggleIcon => IsExpanded ? "▾" : "▸";
 
     /// <summary>Tooltip text for the dedicated Expander button.</summary>
-    public string GroupBadgeText => IsVirtualGroupHeader
+    public string GroupBadgeText => IsTransferParent
         ? $"Linked Transfer ({ChildRows.Count} legs)"
         : $"{ChildRows.Count} splits";
 
@@ -119,17 +156,15 @@ public partial class TransactionRowViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsSplitChild))]
     private int? _parentTransactionId;
 
-    public bool IsSplitChild => ParentTransactionId.HasValue;
-
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsTransfer))]
-    [NotifyPropertyChangedFor(nameof(StatusIcon))]
-    [NotifyPropertyChangedFor(nameof(StatusColor))]
-    [NotifyPropertyChangedFor(nameof(StatusTooltip))]
-    private int? _linkedTransactionId;
+    public bool IsSplitChild => ParentTransactionId.HasValue && !IsTransferLeg;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsSplitParent))]
+    [NotifyPropertyChangedFor(nameof(IsTransferParent))]
+    [NotifyPropertyChangedFor(nameof(IsVirtualGroupHeader))]
+    [NotifyPropertyChangedFor(nameof(CanSelectRow))]
+    [NotifyPropertyChangedFor(nameof(IsTransfer))]
+    [NotifyPropertyChangedFor(nameof(GroupBadgeText))]
     [NotifyPropertyChangedFor(nameof(HasCriticalError))]
     [NotifyPropertyChangedFor(nameof(HasTaxonomyError))]
     [NotifyPropertyChangedFor(nameof(StatusDisplay))]
@@ -139,7 +174,8 @@ public partial class TransactionRowViewModel : ObservableObject
     private ReviewFlags _reviewStatus;
 
     public bool IsSplitParent => ReviewStatus.HasFlag(ReviewFlags.IsSplitParent);
-    public bool IsTransfer => LinkedTransactionId.HasValue;
+    public bool IsTransferParent => ReviewStatus.HasFlag(ReviewFlags.IsTransferParent);
+    public bool IsTransfer => IsTransferParent || IsTransferLeg;
     public bool HasCriticalError => (ReviewStatus & HighPriorityFlags) != 0;
     public bool HasTaxonomyError => (ReviewStatus & MediumPriorityFlags) != 0;
     public string StatusDisplay => ReviewStatus == ReviewFlags.None ? "Clean" : ReviewStatus.ToString();
@@ -152,10 +188,10 @@ public partial class TransactionRowViewModel : ObservableObject
     {
         get
         {
-            if (IsVirtualGroupHeader) return "⇄";
+            if (IsTransferParent) return "⇄";
             if (HasCriticalError) return "⚠";
             if (HasTaxonomyError) return "⚑";
-            if (IsTransfer) return "⇄";
+            if (IsTransferLeg) return "⇄";
             if (IsSplitParent) return "⑂";
             return "✓";
         }
@@ -168,10 +204,10 @@ public partial class TransactionRowViewModel : ObservableObject
     {
         get
         {
-            if (IsVirtualGroupHeader) return ThemeBrushHelper.Resolve("AccentIndigo", Brushes.MediumSlateBlue);
+            if (IsTransferParent) return ThemeBrushHelper.Resolve("AccentIndigo", Brushes.MediumSlateBlue);
             if (HasCriticalError) return ThemeBrushHelper.Resolve("TextDanger", Brushes.IndianRed);
             if (HasTaxonomyError) return ThemeBrushHelper.Resolve("AccentWarning", Brushes.Orange);
-            if (IsTransfer || IsSplitParent) return ThemeBrushHelper.Resolve("AccentIndigo", Brushes.MediumSlateBlue);
+            if (IsTransferLeg || IsSplitParent) return ThemeBrushHelper.Resolve("AccentIndigo", Brushes.MediumSlateBlue);
             return ThemeBrushHelper.Resolve("AccentSuccess", Brushes.SeaGreen);
         }
     }
@@ -183,8 +219,8 @@ public partial class TransactionRowViewModel : ObservableObject
     {
         get
         {
-            if (IsVirtualGroupHeader)
-                return RawDescription;
+            if (IsTransferParent)
+                return $"Linked Transfer ({ChildRows.Count} legs) — {SanitizedSource}";
 
             var notes = new List<string>();
             if (ReviewStatus.HasFlag(ReviewFlags.InvalidAmount)) notes.Add("• Critical: Invalid Amount");
@@ -193,7 +229,7 @@ public partial class TransactionRowViewModel : ObservableObject
             if (ReviewStatus.HasFlag(ReviewFlags.MissingPayee)) notes.Add("• Missing Payee");
             if (ReviewStatus.HasFlag(ReviewFlags.MissingTag)) notes.Add("• Missing Tag");
             if (IsSplitParent) notes.Add($"• Split Parent ({ChildRows.Count} lines)");
-            if (IsTransfer) notes.Add($"• Linked Transfer (↔ Tx #{LinkedTransactionId})");
+            if (IsTransferLeg) notes.Add($"• Linked Transfer Leg (Group #{ParentTransactionId})");
 
             return notes.Count == 0 ? "Clean — no issues" : string.Join(Environment.NewLine, notes);
         }
@@ -203,14 +239,21 @@ public partial class TransactionRowViewModel : ObservableObject
     // FACTORIES
     // =========================================================================
 
-    public static TransactionRowViewModel FromEntity(Transaction txn, string accountName, string? payeeName, string? tagName)
+    public static TransactionRowViewModel FromEntity(
+        Transaction txn,
+        string accountName,
+        string? payeeName,
+        string? tagName,
+        bool isTransferLeg = false)
     {
+        bool isTransferParent = txn.ReviewStatus.HasFlag(ReviewFlags.IsTransferParent);
+
         return new TransactionRowViewModel
         {
             Id = txn.Id,
             AccountId = txn.AccountId,
             Date = txn.Date,
-            AccountName = accountName,
+            AccountName = isTransferParent ? string.Empty : accountName,
             SanitizedSource = txn.Source,
             RawDescription = txn.Description,
             PayeeName = payeeName,
@@ -222,48 +265,8 @@ public partial class TransactionRowViewModel : ObservableObject
             RunningBalance = txn.RunningBalance,
             Memo = txn.Memo,
             ParentTransactionId = txn.ParentTransactionId,
-            LinkedTransactionId = txn.LinkedTransactionId,
-            IsChildRow = txn.ParentTransactionId.HasValue
+            IsChildRow = txn.ParentTransactionId.HasValue,
+            IsTransferLeg = isTransferLeg
         };
-    }
-
-    /// <summary>
-    /// Creates a purely visual grouping header for a Linked Transfer pair (Debit leg + Credit leg).
-    /// Leaves Account, Payee, Debit, Credit, and Memo empty so it reads clearly as a group label
-    /// without injecting a fake 3rd transaction into SQLite or balances.
-    /// </summary>
-    public static TransactionRowViewModel CreateTransferGroupHeader(
-        TransactionRowViewModel debitLeg,
-        TransactionRowViewModel creditLeg)
-    {
-        debitLeg.IsChildRow = true;
-        debitLeg.IsLastChildRow = false;
-
-        creditLeg.IsChildRow = true;
-        creditLeg.IsLastChildRow = true;
-
-        var header = new TransactionRowViewModel
-        {
-            // Negative synthetic ID guarantees it can never collide with real SQLite row IDs.
-            Id = -debitLeg.Id,
-            IsVirtualGroupHeader = true,
-            Date = debitLeg.Date,
-            AccountName = string.Empty,
-            SanitizedSource = $"{debitLeg.AccountName} → {creditLeg.AccountName}",
-            RawDescription = $"Linked Transfer: {debitLeg.Debit:N2} (Tx #{debitLeg.Id} ↔ Tx #{creditLeg.Id})",
-            PayeeName = null,
-            TagName = debitLeg.TagName ?? "Transfer",
-            Debit = 0m,
-            Credit = 0m,
-            Memo = string.Empty,
-            LinkedTransactionId = creditLeg.Id,
-            IsStaged = debitLeg.IsStaged || creditLeg.IsStaged
-        };
-
-        header.ChildRows.Add(debitLeg);
-        header.ChildRows.Add(creditLeg);
-        header.NotifyChildrenChanged();
-
-        return header;
     }
 }
