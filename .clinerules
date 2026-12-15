@@ -23,7 +23,10 @@ _Note: The application namespace is currently `IncomeExpenditureTracker`, but en
    - **Tags/Categories:** Support Safe Re-Parenting (fall back to system-seeded "Misc Tag" ID 999; set `SubCategoryId = NULL`).
    - **Payees:** Enforce Hard Blocks (`InvalidOperationException`) if transactions exist.
 5. **Error Tracking:**
-   - String-based parse errors are forbidden. Use the bitwise `[Flags]` enum `ReviewStatus`.
+   - String-based parse errors are forbidden. Use the bitwise `[Flags]` enum `ReviewStatus`..
+6. **Structural Parent Mask (`& 80`):**
+   - **Query Filtering:** All `Transactions` balance, analytics, export, and sweep queries MUST filter `(ReviewStatus & 80) = 0` (`IsSplitParent = 16 | IsTransferParent = 64`).
+   - **Safe Parent Deletion:** Any deletion of a `TransferParent` MUST clear `ParentTransactionId = NULL` on its child legs first to prevent `ON DELETE CASCADE` from wiping real bank rows.
 
 ## 2. Data Fetching & Reactive UI (Performance)
 

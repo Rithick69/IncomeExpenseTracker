@@ -60,7 +60,7 @@ namespace IncomeExpenditureTracker.Tests.Integration
         {
             // Arrange
             var orchestrator = CreateOrchestrator();
-            var args = new TransactionFilterArgs();
+            var args = new TransactionFilterArgs(Limit: 1, Offset: 0);
             var expectedTransactions = new List<Transaction> { new Transaction { Id = 1 } };
             int expectedCount = 50;
 
@@ -312,6 +312,209 @@ namespace IncomeExpenditureTracker.Tests.Integration
 
             // The batch deletion must never execute because the child transaction wipe failed
             _batchMock.Verify(x => x.DeleteBatchAsync(It.IsAny<int>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        // =========================================================================
+        // PHASE 9.1: SINGLE-PAGE COUNT SKIP, HYDRATED PAGE & STAGED BATCH COMMIT
+        // =========================================================================
+
+        [Fact]
+        public async Task GetTransactionsAsync_FirstPageFewerThanLimit_SkipsCountQuery()
+        {
+            var orchestrator = CreateOrchestrator();
+            var args = new TransactionFilterArgs(Limit: 50, Offset: 0);
+            var items = new List<Transaction> { new() { Id = 1 }, new() { Id = 2 } };
+
+            _transactionMock.Setup(x => x.GetFilteredTransactionsAsync(args, null, null, It.IsAny<CancellationToken>()))
+                            .ReturnsAsync(items);
+
+            var result = await orchestrator.GetTransactionsAsync(args);
+
+            Assert.Equal(2, result.TotalCount);
+            _transactionMock.Verify(x => x.GetFilteredTransactionCountAsync(
+                It.IsAny<TransactionFilterArgs>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+
+        [Fact]
+        public async Task GetHydratedPageAsync_RunsStage1InParallel_AndHydratesBothSplitAndTransferParents()
+        {
+            var orchestrator = CreateOrchestrator();
+            var args = new TransactionFilterArgs(Limit: 50, Offset: 0);
+            var selectedAccounts = new[] { 1, 2 };
+
+            var pageGate = new TaskCompletionSource<List<Transaction>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var balanceGate = new TaskCompletionSource<decimal>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            bool pageStarted = false;
+            bool balanceStarted = false;
+
+            _transactionMock.Setup(x => x.GetFilteredTransactionsAsync(args, null, null, It.IsAny<CancellationToken>()))
+                            .Returns(() => { pageStarted = true; return pageGate.Task; });
+            _transactionMock.Setup(x => x.GetAccountsBalanceSumAsync(selectedAccounts, It.IsAny<CancellationToken>()))
+                            .Returns(() => { balanceStarted = true; return balanceGate.Task; });
+
+            var splitParent = new Transaction { Id = 10, ReviewStatus = ReviewFlags.IsSplitParent };
+            var transferParent = new Transaction { Id = 20, ReviewStatus = ReviewFlags.IsTransferParent };
+            var normalRow = new Transaction { Id = 30, ReviewStatus = ReviewFlags.None };
+
+            var hydratedChildren = new List<Transaction>
+            {
+                new() { Id = 11, ParentTransactionId = 10 },
+                new() { Id = 12, ParentTransactionId = 10 },
+                new() { Id = 21, ParentTransactionId = 20 },
+                new() { Id = 22, ParentTransactionId = 20 }
+            };
+
+            _transactionMock.Setup(x => x.GetChildrenByParentIdsAsync(
+                    It.Is<IReadOnlyList<int>>(ids => ids.Count == 2 && ids.Contains(10) && ids.Contains(20)),
+                    null, null, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(hydratedChildren);
+
+            var pendingTask = orchestrator.GetHydratedPageAsync(args, selectedAccounts);
+
+            // Both Stage 1 queries must start concurrently before either completes
+            Assert.True(pageStarted);
+            Assert.True(balanceStarted);
+
+            pageGate.SetResult(new List<Transaction> { splitParent, transferParent, normalRow });
+            balanceGate.SetResult(1500.50m);
+
+            var page = await pendingTask;
+
+            Assert.Equal(3, page.TotalCount);
+            Assert.Equal(1500.50m, page.FilteredAccountBalance);
+            Assert.Equal(2, page.Items[0].Children.Count);
+            Assert.Equal(2, page.Items[1].Children.Count);
+            Assert.Empty(page.Items[2].Children);
+        }
+
+        [Fact]
+        public async Task GetHydratedPageAsync_CancelledBetweenStages_SkipsStage2AndDoesNotBroadcastError()
+        {
+            var orchestrator = CreateOrchestrator();
+            var args = new TransactionFilterArgs(Limit: 50, Offset: 0);
+            using var cts = new CancellationTokenSource();
+
+            _transactionMock.Setup(x => x.GetFilteredTransactionsAsync(args, null, null, It.IsAny<CancellationToken>()))
+                            .ReturnsAsync(() =>
+                            {
+                                cts.Cancel(); // Cancel immediately as Stage 1 returns
+                                return new List<Transaction> { new() { Id = 10, ReviewStatus = ReviewFlags.IsTransferParent } };
+                            });
+
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                orchestrator.GetHydratedPageAsync(args, selectedAccountIds: null, ct: cts.Token));
+
+            _transactionMock.Verify(x => x.GetChildrenByParentIdsAsync(
+                It.IsAny<IReadOnlyList<int>>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            _brokerMock.Verify(b => b.Send(It.IsAny<CrudErrorMessage>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task CommitStagedBatchAsync_EmptyRequest_ExitsEarlyWithoutOpeningTransaction()
+        {
+            var orchestrator = CreateOrchestrator();
+
+            await orchestrator.CommitStagedBatchAsync(new StagedBatchRequest());
+
+            _dbMock.Verify(d => d.ExecuteInTransactionWithRetryAsync(
+                It.IsAny<Func<IDbConnection, IDbTransaction, CancellationToken, Task>>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            _transactionMock.Verify(t => t.InvalidateCache(), Times.Never);
+        }
+
+        [Fact]
+        public async Task CommitStagedBatchAsync_PreCancelledToken_ThrowsImmediatelyWithoutTouchingDb()
+        {
+            var orchestrator = CreateOrchestrator();
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            var request = new StagedBatchRequest
+            {
+                Edits = new List<TransactionCorrectionDTO> { new() { TransactionId = 1 } }
+            };
+
+            await Assert.ThrowsAsync<OperationCanceledException>(() =>
+                orchestrator.CommitStagedBatchAsync(request, cts.Token));
+
+            _dbMock.Verify(d => d.ExecuteInTransactionWithRetryAsync(
+                It.IsAny<Func<IDbConnection, IDbTransaction, CancellationToken, Task>>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+
+        [Fact]
+        public async Task CommitStagedBatchAsync_DeduplicatesSweeps_SkipsSplitChildren_AndInvalidatesCacheAfterCommit()
+        {
+            var orchestrator = CreateOrchestrator();
+            var callOrder = new List<string>();
+
+            var dbConnMock = new Mock<IDbConnection>();
+            var dbTransMock = new Mock<IDbTransaction>();
+            _dbMock.Setup(x => x.ExecuteInTransactionWithRetryAsync(
+                    It.IsAny<Func<IDbConnection, IDbTransaction, CancellationToken, Task>>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns<Func<IDbConnection, IDbTransaction, CancellationToken, Task>, CancellationToken>(async (action, ct) =>
+                {
+                    await action(dbConnMock.Object, dbTransMock.Object, ct);
+                    callOrder.Add("COMMIT");
+                });
+
+            _transactionMock.Setup(t => t.InvalidateCache()).Callback(() => callOrder.Add("INVALIDATE_CACHE"));
+
+            var request = new StagedBatchRequest
+            {
+                Edits = new List<TransactionCorrectionDTO>
+                {
+                    new() { TransactionId = 1, Source = "SWIGGY", RawDescription = "SWIGGY 1", PayeeId = 10, TargetTagId = 5, IsSplitChild = false },
+                    new() { TransactionId = 2, Source = "swiggy", RawDescription = "SWIGGY 1", PayeeId = 10, TargetTagId = 5, IsSplitChild = false },
+                    new() { TransactionId = 3, Source = "SPLIT_MERCHANT", RawDescription = "SPLIT DESC", PayeeId = 99, TargetTagId = 8, IsSplitChild = true }
+                }
+            };
+
+            await orchestrator.CommitStagedBatchAsync(request);
+
+            // Cache invalidation must occur strictly AFTER commit
+            Assert.Equal(new[] { "COMMIT", "INVALIDATE_CACHE" }, callOrder);
+
+            // Deduplicated by case-insensitive Source, and split child excluded
+            _payeeMock.Verify(p => p.ExecuteRetroactiveSweepAsync(
+                It.Is<string>(s => s.Equals("SWIGGY", StringComparison.OrdinalIgnoreCase)), 10,
+                It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Once);
+
+            _transactionMock.Verify(t => t.ExecuteRetroactiveSweepAsync(
+                It.Is<string>(s => s.Equals("SWIGGY", StringComparison.OrdinalIgnoreCase)), 5,
+                It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Once);
+
+            _payeeMock.Verify(p => p.ExecuteRetroactiveSweepAsync(
+                "SPLIT_MERCHANT", It.IsAny<int>(),
+                It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task CommitStagedBatchAsync_ValidationFailureMidBatch_SkipsCacheInvalidationAndSendsWarning()
+        {
+            var orchestrator = CreateOrchestrator();
+            SetupDatabaseTransactionMock();
+
+            _transactionMock.Setup(t => t.LinkTransferAsync(
+                    1, 2, 99, It.IsAny<string?>(),
+                    It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("Transfer amounts mismatch."));
+
+            var request = new StagedBatchRequest
+            {
+                Edits = new List<TransactionCorrectionDTO> { new() { TransactionId = 10, Source = "AMAZON", TargetTagId = 5 } },
+                Transfers = new List<(int, int, int, string?)> { (1, 2, 99, null) }
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => orchestrator.CommitStagedBatchAsync(request));
+
+            _transactionMock.Verify(t => t.InvalidateCache(), Times.Never);
+            _brokerMock.Verify(b => b.Send(It.Is<ToastNotificationMessage>(m => m.Type == NotificationType.Warning)), Times.Once);
+            _brokerMock.Verify(b => b.Send(It.IsAny<BatchUpdateCompletedMessage>()), Times.Never);
         }
     }
 }

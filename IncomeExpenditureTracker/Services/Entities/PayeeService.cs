@@ -465,7 +465,10 @@ namespace IncomeExpenditureTracker.Services.Entities
                 UPDATE Transactions
                 SET PayeeId = @PayeeId,
                     ReviewStatus = (ReviewStatus & ~4) -- Removes 'MissingPayee' flag
-                WHERE Source = @Source AND PayeeId IS NULL;";
+                WHERE Source = @Source
+                AND PayeeId IS NULL
+                AND ParentTransactionId IS NULL
+                AND (ReviewStatus & 80) = 0;";
 
             var cmd = new CommandDefinition(
                 sql,

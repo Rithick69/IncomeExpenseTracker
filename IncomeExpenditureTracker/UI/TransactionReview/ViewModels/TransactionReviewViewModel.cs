@@ -34,6 +34,8 @@ public partial class TransactionReviewViewModel : ViewModelBase
     private readonly IMasterDataOrchestrator _masterDataOrchestrator;
     private readonly ILogger<TransactionReviewViewModel> _logger;
 
+    public Task InitializationTask { get; }
+
     private bool _isInitialized = false;
     private bool _isDisposed = false;
     private bool _isUpdatingSelection = false;
@@ -197,7 +199,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
             onStageLinkTransfer: StageLinkTransfer,
             onCancelSelection: ClearRowSelection);
 
-        _ = InitializeAsync();
+        InitializationTask = InitializeAsync();
     }
 
     /// <summary>
