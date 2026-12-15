@@ -254,7 +254,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
     {
         try
         {
-            var accountsTask = _masterDataOrchestrator.GetAllAccountsAsync();
+            var accountsTask = _masterDataOrchestrator.GetAccountDisplaysAsync();
             var payeesTask = _masterDataOrchestrator.GetAllPayeesAsync();
             var tagsTask = _masterDataOrchestrator.GetAllTagsAsync();
             var batchesTask = _masterDataOrchestrator.GetAllImportBatchesAsync();
@@ -269,7 +269,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
 
             var nextAccountNames = accounts
                 .GroupBy(a => a.Id)
-                .ToDictionary(g => g.Key, g => FormatAccountDisplay(g.First(), entityNamesById));
+                .ToDictionary(g => g.Key, g => g.First().DisplayName);
 
             var payees = payeesTask.Result.OrderBy(p => p.Name).ToList();
             var nextPayeeNames = payees
@@ -1139,32 +1139,6 @@ public partial class TransactionReviewViewModel : ViewModelBase
                     child.PropertyChanged -= OnTransactionRowPropertyChanged;
             }
         }
-    }
-
-    private static string FormatAccountDisplay(Account acc, Dictionary<int, string> entityNamesById)
-    {
-        var institution = !string.IsNullOrWhiteSpace(acc.EntityName)
-            ? acc.EntityName.Trim()
-            : (acc.EntityId.HasValue && entityNamesById.TryGetValue(acc.EntityId.Value, out var entityName)
-                ? entityName
-                : "Account");
-
-        var rawNumber = !string.IsNullOrWhiteSpace(acc.CardNumber)
-            ? acc.CardNumber.Trim()
-            : acc.AccountNumber?.Trim();
-
-        var masked = !string.IsNullOrWhiteSpace(rawNumber)
-            ? (rawNumber.Length > 4 ? $"•••• {rawNumber[^4..]}" : rawNumber)
-            : string.Empty;
-
-        if (!string.IsNullOrWhiteSpace(acc.AccountType) && !string.IsNullOrWhiteSpace(masked))
-            return $"{institution} ({acc.AccountType}) {masked}";
-        if (!string.IsNullOrWhiteSpace(masked))
-            return $"{institution} {masked}";
-        if (!string.IsNullOrWhiteSpace(acc.AccountType))
-            return $"{institution} ({acc.AccountType})";
-
-        return institution;
     }
 
     public override void Dispose()

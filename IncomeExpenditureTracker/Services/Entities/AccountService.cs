@@ -39,6 +39,7 @@ public class AccountService : IAccountService, IDisposable
     private readonly ConcurrentDictionary<string, Lazy<Task<List<Account>>>> _entityAccountsCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, Lazy<Task<List<Account>>>> _accountListCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Lazy<Task<IReadOnlyList<AccountDisplayDto>>>> _accountDisplaysCache = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly ConcurrentDictionary<string, Lazy<Task<List<string>>>> _searchAccNumCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Lazy<Task<List<string>>>> _searchCardNumCache = new(StringComparer.OrdinalIgnoreCase);
@@ -60,6 +61,7 @@ public class AccountService : IAccountService, IDisposable
         // to prevent Profile A's data from appearing in Profile B's UI.
         // -------------------------------------------------------------------------
         _broker.Register<ProfileSwappedMessage>(this, (message) => InvalidateCache());
+        _broker.Register<EntityUpdatedMessage>(this, _ => _accountDisplaysCache.Clear());
     }
 
     public async Task<List<string>> SearchAccountNumbersAsync(string query, CancellationToken ct = default)
@@ -248,7 +250,7 @@ public class AccountService : IAccountService, IDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to fetch account by number: {AccountNumber}", cacheKey);
+            _logger.LogError(ex, "Failed to fetch account by number: {AccountLabel}", AccountDisplayDto.MaskIdentifier(null, cacheKey));
             throw;
         }
     }
@@ -285,7 +287,69 @@ public class AccountService : IAccountService, IDisposable
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to fetch account by card number: {CardNumber}", cacheKey);
+            _logger.LogError(ex, "Failed to fetch account by card number: {CardNumber}", AccountDisplayDto.MaskIdentifier(null, cacheKey));
+            throw;
+        }
+    }
+
+
+    public async Task<IReadOnlyList<AccountDisplayDto>> GetAccountDisplaysAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        const string cacheKey = "ALL_ACCOUNT_DISPLAYS";
+
+        try
+        {
+            var cachedLazy = _accountDisplaysCache.GetOrAdd(cacheKey, _ => new Lazy<Task<IReadOnlyList<AccountDisplayDto>>>(async () =>
+            {
+                try
+                {
+                    return await _database.ExecuteWithRetryAsync(async (c, cancelToken) =>
+                    {
+                        const string sql = @"
+                        SELECT
+                            a.Id,
+                            a.EntityId,
+                            COALESCE(NULLIF(TRIM(a.EntityName), ''), NULLIF(TRIM(e.Name), ''), 'Account') AS InstitutionName,
+                            NULLIF(TRIM(a.AccountType), '') AS AccountType,
+                            a.Currency,
+                            CASE
+                                WHEN NULLIF(TRIM(a.CardNumber), '') IS NOT NULL THEN
+                                    CASE
+                                        WHEN LENGTH(TRIM(a.CardNumber)) > 4
+                                            THEN '•••• ' || SUBSTR(TRIM(a.CardNumber), -4)
+                                        ELSE TRIM(a.CardNumber)
+                                    END
+                                WHEN NULLIF(TRIM(a.AccountNumber), '') IS NOT NULL THEN
+                                    CASE
+                                        WHEN LENGTH(TRIM(a.AccountNumber)) > 4
+                                            THEN '•••• ' || SUBSTR(TRIM(a.AccountNumber), -4)
+                                        ELSE TRIM(a.AccountNumber)
+                                    END
+                                ELSE ''
+                            END AS MaskedNumber
+                        FROM Accounts a
+                        LEFT JOIN Entities e ON a.EntityId = e.Id
+                        ORDER BY InstitutionName ASC, a.Id ASC;";
+
+                        var cmd = new CommandDefinition(sql, cancellationToken: cancelToken);
+                        var rows = await c.QueryAsync<AccountDisplayDto>(cmd);
+                        return (IReadOnlyList<AccountDisplayDto>)rows.ToList();
+                    }, CancellationToken.None);
+                }
+                catch
+                {
+                    _accountDisplaysCache.TryRemove(cacheKey, out var _);
+                    throw;
+                }
+            }, LazyThreadSafetyMode.ExecutionAndPublication));
+
+            return await cachedLazy.Value.WaitAsync(ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to retrieve masked account display projections.");
             throw;
         }
     }
@@ -340,6 +404,7 @@ public class AccountService : IAccountService, IDisposable
                     // ONLY clear the list caches on a cache miss when we actually hit the database
                     _accountListCache.Clear();
                     _entityAccountsCache.Clear();
+                    _accountDisplaysCache.Clear();
 
                     return id;
                 }
@@ -361,7 +426,7 @@ public class AccountService : IAccountService, IDisposable
         catch (Exception ex)
         {
             // Fault Eviction: Remove poisoned keys so subsequent requests can retry cleanly
-            _logger.LogError(ex, "Failed to resolve or create account for key '{CacheKey}'. Evicting cache key.", cacheKey);
+            _logger.LogError(ex, "Failed to resolve or create account '{AccountLabel}'. Evicting cache key.", AccountDisplayDto.MaskIdentifier(account.CardNumber, account.AccountNumber));
             _accountIdCache.TryRemove(cacheKey, out _);
             throw;
         }
@@ -730,7 +795,7 @@ public class AccountService : IAccountService, IDisposable
             var cmd = new CommandDefinition(sql, account, transaction: transaction, cancellationToken: cancelToken);
 
             var id = await connection.ExecuteScalarAsync<long>(cmd);
-            _logger.LogDebug("Resolved Account '{CacheKey}' to ID {Id}.", GetCacheKey(account), id);
+            _logger.LogDebug("Resolved Account '{AccountLabel}' to ID {Id}.", AccountDisplayDto.MaskIdentifier(account.CardNumber, account.AccountNumber), id);
             return (int)id;
         }, conn, tx, ct);
     }
@@ -766,6 +831,7 @@ public class AccountService : IAccountService, IDisposable
         _distinctAccTypesCache.Clear();
         _accByNumCache.Clear();
         _accByCardNumCache.Clear();
+        _accountDisplaysCache.Clear();
         _logger.LogInformation("Evicted AccountService RAM cache due to data mutation.");
     }
 

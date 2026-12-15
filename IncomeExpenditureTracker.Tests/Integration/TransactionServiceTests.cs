@@ -163,6 +163,45 @@ public class TransactionServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UnlinkTransfer_Split_AndRevertSplit_EnforceIdempotencyAndRejectDoubleSplit()
+    {
+        // 1. UnlinkTransferAsync called twice -> second call is a clean no-op
+        int debitId = await SeedTransactionAsync(_accountAId, debit: 500m, credit: 0m);
+        int creditId = await SeedTransactionAsync(_accountBId, debit: 0m, credit: 500m);
+        await _service.LinkTransferAsync(debitId, creditId, _transferTagId);
+
+        await _service.UnlinkTransferAsync(debitId);
+        await _service.UnlinkTransferAsync(debitId); // Idempotent no-op
+
+        var legsAfterDoubleUnlink = await _service.GetTransactionsByIdsAsync(new[] { debitId, creditId });
+        Assert.Equal(2, legsAfterDoubleUnlink.Count);
+        Assert.All(legsAfterDoubleUnlink, l => Assert.Null(l.ParentTransactionId));
+
+        // 2. SplitTransactionAsync called twice on the same parent -> second call throws without creating duplicate children
+        int parentId = await SeedTransactionAsync(_accountAId, debit: 100m, credit: 0m);
+        List<Transaction> BuildSplitLines() => new()
+    {
+        new() { Description = "Line 1", Debit = 60m, Credit = 0m, TagId = _foodTagId, RawAmountText = "Dr: 60.00" },
+        new() { Description = "Line 2", Debit = 40m, Credit = 0m, TagId = _foodTagId, RawAmountText = "Dr: 40.00" }
+    };
+
+        await _service.SplitTransactionAsync(parentId, BuildSplitLines());
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _service.SplitTransactionAsync(parentId, BuildSplitLines()));
+
+        var children = await _service.GetChildrenByParentIdsAsync(new[] { parentId });
+        Assert.Equal(2, children.Count);
+
+        // 3. RevertSplitAsync called twice -> second call is a clean no-op
+        await _service.RevertSplitAsync(parentId);
+        await _service.RevertSplitAsync(parentId);
+
+        Assert.Empty(await _service.GetChildrenByParentIdsAsync(new[] { parentId }));
+        var restoredParent = Assert.Single(await _service.GetTransactionsByIdsAsync(new[] { parentId }));
+        Assert.False(restoredParent.ReviewStatus.HasFlag(ReviewFlags.IsSplitParent));
+    }
+
+    [Fact]
     public async Task DeleteByBatchIdAsync_PartialTransferBatch_DetachesSurvivingLegAndDeletesOrphanParent()
     {
         int debitId = await SeedTransactionAsync(_accountAId, debit: 1200m, credit: 0m, batchId: _batch1Id);

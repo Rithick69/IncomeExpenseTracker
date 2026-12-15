@@ -52,6 +52,12 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanCommit))]
     private bool _isCommitting = false;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCommit))]
+    private bool _isDiscarding = false;
+
+    public bool CanCommit => TotalEditsCount > 0 && !IsCommitting && !IsDiscarding;
+
     /// <summary>
     /// Flattened view of StagedCorrections + any Split/Transfer child preview lines.
     /// Uses RangeObservableCollection to emit a single Reset instead of item-by-item churn.
@@ -65,7 +71,6 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     public ObservableCollection<TransactionCorrectionRowViewModel> StagedCorrections { get; } = new();
 
     public int TotalEditsCount => StagedCorrections.Count;
-    public bool CanCommit => TotalEditsCount > 0 && !IsCommitting;
 
     public string FooterSummary => IsCommitting
         ? $"Committing {TotalEditsCount} staged changes..."
@@ -223,7 +228,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     [RelayCommand]
     private async Task CloseAsync()
     {
-        if (IsCommitting) return;
+        if (IsCommitting || IsDiscarding) return;
 
         IsVisible = false;
         CloseAction?.Invoke();
@@ -237,18 +242,27 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     [RelayCommand]
     private async Task DiscardCorrectionAsync(TransactionCorrectionRowViewModel? correction)
     {
-        if (correction == null || IsCommitting) return;
+        if (correction == null || IsCommitting || IsDiscarding) return;
 
-        StagedCorrections.Remove(correction);
-        Broker.Send(new ToastNotificationMessage("Staged change discarded.", NotificationType.Info));
+        if (!StagedCorrections.Remove(correction)) return;
 
-        if (OnDiscardCompletedAsync != null)
-            await OnDiscardCompletedAsync();
-
-        if (StagedCorrections.Count == 0)
+        IsDiscarding = true;
+        try
         {
-            IsVisible = false;
-            CloseAction?.Invoke();
+            Broker.Send(new ToastNotificationMessage("Staged change discarded.", NotificationType.Info));
+
+            if (OnDiscardCompletedAsync != null)
+                await OnDiscardCompletedAsync();
+
+            if (StagedCorrections.Count == 0)
+            {
+                IsVisible = false;
+                CloseAction?.Invoke();
+            }
+        }
+        finally
+        {
+            IsDiscarding = false;
         }
     }
 
@@ -258,20 +272,28 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     [RelayCommand]
     private async Task DiscardAllAsync()
     {
-        if (IsCommitting || StagedCorrections.Count == 0) return;
+        if (IsCommitting || IsDiscarding || StagedCorrections.Count == 0) return;
 
-        int discardedCount = StagedCorrections.Count;
-        StagedCorrections.Clear();
+        IsDiscarding = true;
+        try
+        {
+            int discardedCount = StagedCorrections.Count;
+            StagedCorrections.Clear();
 
-        Broker.Send(new ToastNotificationMessage(
-            $"Discarded all {discardedCount} staged change(s).",
-            NotificationType.Info));
+            Broker.Send(new ToastNotificationMessage(
+                $"Discarded all {discardedCount} staged change(s).",
+                NotificationType.Info));
 
-        if (OnDiscardCompletedAsync != null)
-            await OnDiscardCompletedAsync();
+            if (OnDiscardCompletedAsync != null)
+                await OnDiscardCompletedAsync();
 
-        IsVisible = false;
-        CloseAction?.Invoke();
+            IsVisible = false;
+            CloseAction?.Invoke();
+        }
+        finally
+        {
+            IsDiscarding = false;
+        }
     }
 
     /// <summary>
@@ -280,7 +302,7 @@ public partial class StagingReviewModalViewModel : ViewModelBase
     [RelayCommand]
     private async Task CommitUpdatesAsync()
     {
-        if (IsCommitting) return;
+        if (IsCommitting || IsDiscarding) return;
 
         if (StagedCorrections.Count == 0)
         {

@@ -1039,15 +1039,37 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
     }
 
+    public async Task<IReadOnlyList<AccountDisplayDto>> GetAccountDisplaysAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            return await _accountService.GetAccountDisplaysAsync(ct: ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to retrieve masked account display projections.");
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Account,
+                CrudOperation.Read,
+                "Locale_Error_Read_AllAccount"
+            ));
+            throw;
+        }
+    }
+
     public async Task<int> GetOrCreateAccountAsync(Account account, CancellationToken ct = default)
     {
+        var maskedLabel = AccountDisplayDto.MaskIdentifier(account.CardNumber, account.AccountNumber);
         try
         {
             int id = await _accountService.GetOrCreateAccount(account, ct: ct);
 
-            // Audit History and UI Notification
-            _logger.LogInformation("Successfully created/retrieved Account '{AccountName}'.", account.AccountNumber);
-            _broker.Send(new EntitySavedMessage(DomainEntity.Account, account.AccountNumber));
+            _logger.LogInformation("Successfully created/retrieved Account '{AccountLabel}'.", maskedLabel);
+            _broker.Send(new EntitySavedMessage(DomainEntity.Account, maskedLabel));
 
             return id;
         }
@@ -1057,25 +1079,26 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Database failed to create Account '{AccountName}'.", account.AccountNumber);
+            _logger.LogError(ex, "Database failed to create Account '{AccountLabel}'.", maskedLabel);
             _broker.Send(new CrudErrorMessage(
                 DomainEntity.Account,
                 CrudOperation.Create,
                 "Locale_Error_Create_Account",
-                [account.AccountNumber]
+                [maskedLabel]
             ));
-            throw; // Rethrow so the calling code knows the operation ultimately failed
+            throw;
         }
     }
 
     public async Task UpdateAccountAsync(Account account, CancellationToken ct = default)
     {
+        var maskedLabel = AccountDisplayDto.MaskIdentifier(account.CardNumber, account.AccountNumber);
         try
         {
             await _accountService.UpdateAccount(account, ct: ct);
 
-            _logger.LogInformation("Successfully updated Account ID {AccountId}.", account.Id);
-            _broker.Send(new EntityUpdatedMessage(DomainEntity.Account, account.Id, account.AccountNumber));
+            _logger.LogInformation("Successfully updated Account ID {AccountId} ('{AccountLabel}').", account.Id, maskedLabel);
+            _broker.Send(new EntityUpdatedMessage(DomainEntity.Account, account.Id, maskedLabel));
         }
         catch (OperationCanceledException)
         {
@@ -1083,15 +1106,14 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to update Account Number'{AccountNumber}'.", account.AccountNumber);
+            _logger.LogError(ex, "Failed to update Account '{AccountLabel}'.", maskedLabel);
             _broker.Send(new CrudErrorMessage(
                 DomainEntity.Account,
                 CrudOperation.Update,
                 "Locale_Error_Update_Account",
-                [account.AccountNumber]
+                [maskedLabel]
             ));
             throw;
-
         }
     }
 

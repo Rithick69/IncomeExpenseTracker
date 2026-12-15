@@ -192,6 +192,8 @@ public interface IMasterDataOrchestrator
     Task<int> GetOrCreateAccountAsync(Account account, CancellationToken ct = default);
     Task UpdateAccountAsync(Account account, CancellationToken ct = default);
 
+    Task<IReadOnlyList<AccountDisplayDto>> GetAccountDisplaysAsync(CancellationToken ct = default);
+
     /// <summary>
     /// Attempts to delete an Account.
     /// Throws InvalidOperationException (Hard Block) if historical transactions exist.

@@ -244,4 +244,38 @@ public class StagingReviewModalViewModelTests : IDisposable
         Assert.Empty(_vm.DisplayRows);
         _brokerMock.Verify(b => b.UnregisterAll(_vm), Times.Once);
     }
+
+    [Fact]
+    public async Task DiscardCorrectionAsync_WhileInFlight_BlocksConcurrentCommitAndDuplicateDiscard()
+    {
+        var discardGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _vm.OnDiscardCompletedAsync = () => discardGate.Task;
+
+        var item1 = new TransactionCorrectionRowViewModel { TransactionId = 1, NewTag = "Food" };
+        var item2 = new TransactionCorrectionRowViewModel { TransactionId = 2, NewTag = "Food" };
+        _vm.StagedCorrections.Add(item1);
+        _vm.StagedCorrections.Add(item2);
+
+        // Start discarding item1 (suspends awaiting grid refresh)
+        var firstDiscard = _vm.DiscardCorrectionCommand.ExecuteAsync(item1);
+
+        Assert.True(_vm.IsDiscarding);
+        Assert.False(_vm.CanCommit);
+
+        // Concurrent Commit and Discard on item2 must both be ignored while discard is in flight
+        await _vm.CommitUpdatesCommand.ExecuteAsync(null);
+        await _vm.DiscardCorrectionCommand.ExecuteAsync(item2);
+
+        Assert.Single(_vm.StagedCorrections);
+        Assert.Equal(2, _vm.StagedCorrections[0].TransactionId);
+        _orchestratorMock.Verify(
+            o => o.CommitStagedBatchAsync(It.IsAny<StagedBatchRequest>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        discardGate.SetResult(true);
+        await firstDiscard;
+
+        Assert.False(_vm.IsDiscarding);
+        Assert.True(_vm.CanCommit);
+    }
 }

@@ -38,8 +38,8 @@ public class TransactionReviewViewModelTests : IDisposable
     [Fact]
     public async Task InitializeAsync_GatesEarlyPageSizeChanges_AndShowsSingleOverlay()
     {
-        var accountsGate = new TaskCompletionSource<List<Account>>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _masterDataMock.Setup(m => m.GetAllAccountsAsync(It.IsAny<CancellationToken>()))
+        var accountsGate = new TaskCompletionSource<IReadOnlyList<AccountDisplayDto>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _masterDataMock.Setup(m => m.GetAccountDisplaysAsync(It.IsAny<CancellationToken>()))
             .Returns(() => accountsGate.Task);
 
         _orchestratorMock.Setup(o => o.GetTotalGlobalBalanceAsync(It.IsAny<CancellationToken>()))
@@ -57,8 +57,10 @@ public class TransactionReviewViewModelTests : IDisposable
             Times.Never);
 
         // Release master data
-        accountsGate.SetResult(new List<Account> { new() { Id = 1, EntityName = "HDFC", AccountType = "Savings" } });
-
+        accountsGate.SetResult(new List<AccountDisplayDto>
+        {
+            new() { Id = 1, InstitutionName = "HDFC", AccountType = "Savings", MaskedNumber = "•••• 0001" }
+        });
         await _vm.InitializationTask;
 
         Assert.Single(GetVisibleRows(_vm));
@@ -204,6 +206,106 @@ public class TransactionReviewViewModelTests : IDisposable
         Assert.Equal(51, Assert.Single(GetVisibleRows(_vm)).Id);
     }
 
+
+    [Fact]
+    public async Task NextPageAsync_ConcurrentDoubleClick_FetchesOnceAndAdvancesSinglePage()
+    {
+        var requestedOffsets = new List<int>();
+        var page2Gate = new TaskCompletionSource<HydratedTransactionPageDto>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int callCount = 0;
+
+        _orchestratorMock.Setup(o => o.GetHydratedPageAsync(
+                It.IsAny<TransactionFilterArgs>(), It.IsAny<IReadOnlyList<int>?>(), It.IsAny<CancellationToken>()))
+            .Returns<TransactionFilterArgs, IReadOnlyList<int>?, CancellationToken>((args, _, _) =>
+            {
+                requestedOffsets.Add(args.Offset ?? 0);
+                if (Interlocked.Increment(ref callCount) == 1)
+                    return Task.FromResult(CreatePage(totalCount: 200, CreateRowNode(1, accountId: 1, debit: 10m)));
+
+                return page2Gate.Task;
+            });
+
+        _vm = CreateViewModel();
+        await _vm.InitializationTask;
+
+        // Fire two NextPage clicks concurrently while page 2 is suspended
+        var click1 = _vm.NextPageCommand.ExecuteAsync(null);
+        var click2 = _vm.NextPageCommand.ExecuteAsync(null);
+
+        page2Gate.SetResult(CreatePage(totalCount: 200, CreateRowNode(51, accountId: 1, debit: 20m)));
+        await Task.WhenAll(click1, click2);
+
+        // Only one page-2 fetch (offset 50), never offset 100
+        Assert.Equal(new[] { 0, 50 }, requestedOffsets);
+        Assert.Equal(51, Assert.Single(GetVisibleRows(_vm)).Id);
+    }
+
+    [Fact]
+    public async Task RevertBatchAsync_ConcurrentDoubleClick_ExecutesOrchestratorOnce()
+    {
+        var revertGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        _orchestratorMock.Setup(o => o.GetHydratedPageAsync(
+                It.IsAny<TransactionFilterArgs>(), It.IsAny<IReadOnlyList<int>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreatePage(1, CreateRowNode(1, accountId: 1, debit: 10m)));
+
+        _orchestratorMock.Setup(o => o.RevertImportBatchAsync(1, It.IsAny<CancellationToken>()))
+            .Returns(() => revertGate.Task);
+
+        _vm = CreateViewModel();
+        await _vm.InitializationTask;
+
+        // Select batch #1 in FilterBar.BatchFilter
+        // (Adjust property name if MultiSelectFilterViewModel uses Items/AllOptions instead of Options)
+        _vm.FilterBar.BatchFilter.Options[0].IsSelected = true;
+
+        // Fire two RevertBatch clicks concurrently while the first is suspended
+        var click1 = _vm.RevertBatchCommand.ExecuteAsync(null);
+        var click2 = _vm.RevertBatchCommand.ExecuteAsync(null);
+
+        Assert.True(_vm.IsBusy);
+
+        revertGate.SetResult(true);
+        await Task.WhenAll(click1, click2);
+
+        Assert.False(_vm.IsBusy);
+        _orchestratorMock.Verify(
+            o => o.RevertImportBatchAsync(1, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task BulkStageEdit_RepeatedOnSameRow_UpdatesInPlaceWithoutDuplicatingCart()
+    {
+        _orchestratorMock.Setup(o => o.GetHydratedPageAsync(
+                It.IsAny<TransactionFilterArgs>(), It.IsAny<IReadOnlyList<int>?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreatePage(1, CreateRowNode(20, accountId: 1, debit: 75m)));
+
+        _vm = CreateViewModel();
+        await _vm.InitializationTask;
+
+        var row = Assert.Single(GetVisibleRows(_vm));
+
+        // Stage #1: apply "Food"
+        row.IsSelected = true;
+        _vm.BulkActions.BulkTag = "Food";
+        _vm.BulkActions.ApplyBulkChangesCommand.Execute(null);
+
+        // Immediate double-click without re-selecting is a no-op (selection cleared)
+        _vm.BulkActions.ApplyBulkChangesCommand.Execute(null);
+
+        Assert.Equal(1, _vm.StagedEditsCount);
+        Assert.Equal("Food", Assert.Single(_vm.StagingViewModel.StagedCorrections).NewTag);
+
+        // Stage #2 on the same row: apply "Travel" -> updates in-place, still 1 cart entry
+        row.IsSelected = true;
+        _vm.BulkActions.BulkTag = "Travel";
+        _vm.BulkActions.ApplyBulkChangesCommand.Execute(null);
+
+        Assert.Equal(1, _vm.StagedEditsCount);
+        Assert.Equal("Travel", Assert.Single(_vm.StagingViewModel.StagedCorrections).NewTag);
+    }
+
     [Fact]
     public async Task SelectedPageSize_InvalidValue_ResetsToDefault50()
     {
@@ -298,12 +400,12 @@ public class TransactionReviewViewModelTests : IDisposable
 
     private void SetupDefaultMasterData()
     {
-        _masterDataMock.Setup(m => m.GetAllAccountsAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Account>
-            {
-                new() { Id = 1, EntityName = "HDFC", AccountType = "Savings", AccountNumber = "11110001" },
-                new() { Id = 2, EntityName = "SBI", AccountType = "Savings", AccountNumber = "22220002" }
-            });
+        _masterDataMock.Setup(m => m.GetAccountDisplaysAsync(It.IsAny<CancellationToken>()))
+        .ReturnsAsync(new List<AccountDisplayDto>
+        {
+            new() { Id = 1, InstitutionName = "HDFC", AccountType = "Savings", MaskedNumber = "•••• 0001" },
+            new() { Id = 2, InstitutionName = "SBI", AccountType = "Savings", MaskedNumber = "•••• 0002" }
+        });
         _masterDataMock.Setup(m => m.GetAllPayeesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Payee> { new() { Id = 1, Name = "Swiggy" } });
         _masterDataMock.Setup(m => m.GetAllTagsAsync(It.IsAny<CancellationToken>()))
