@@ -25,7 +25,7 @@ public class Transaction
     // public string Account { get; set; } = "";
 
     // Foreign key reference to the Account table.
-    public int AccountId { get; set; }
+    public int? AccountId { get; set; }
 
     // Full raw description exactly as it appears in the statement.
     // Example:
@@ -81,4 +81,35 @@ public class Transaction
     /// 0 (None) means the transaction is completely clean.
     /// </summary>
     public ReviewFlags ReviewStatus { get; set; }
+
+    // =========================================================================
+    // PHASE 9: ADVANCED TRACKING PROPERTIES
+    // =========================================================================
+
+    /// <summary>
+    /// Personal notes added by the user (e.g., "Dinner with Rahul").
+    /// </summary>
+    public string? Memo { get; set; }
+
+    /// <summary>
+    /// Used for Split Transactions. If this row is a child of a split,
+    /// this holds the ID of the original parent transaction.
+    /// </summary>
+    public int? ParentTransactionId { get; set; }
+
+    /// <summary>
+    /// Legacy 1:1 transfer link column. Superseded by persisted TransferParent rows
+    /// via ParentTransactionId (schema v2). Retained for backward-compatible migration.
+    /// </summary>
+    [Obsolete("Use ParentTransactionId with ReviewFlags.IsTransferParent instead.")]
+    public int? LinkedTransactionId { get; set; }
+
+    /// <summary>True if this row is a non-posting structural folder (Split Parent or Transfer Parent).</summary>
+    public bool IsStructuralParent => (ReviewStatus & ReviewFlags.StructuralParentMask) != 0;
+
+    /// <summary>
+    /// Calculated dynamically via SQL. Not persisted in the table.
+    /// Represents the true account balance up to this transaction.
+    /// </summary>
+    public decimal RunningBalance { get; set; }
 }

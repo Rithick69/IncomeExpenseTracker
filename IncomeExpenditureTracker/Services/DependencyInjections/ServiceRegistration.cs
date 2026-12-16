@@ -16,12 +16,17 @@ using IncomeExpenditureTracker.Services.Orchestration;
 using IncomeExpenditureTracker.Services.Tagging;
 using IncomeExpenditureTracker.Services.Entities;
 using IncomeExpenditureTracker.Services.Messaging;
+using IncomeExpenditureTracker.Services.Analytics;
+using IncomeExpenditureTracker.Services.Export;
+using IncomeExpenditureTracker.Services.Planning;
 using IncomeExpenditureTracker.UI.Shell;
 using IncomeExpenditureTracker.UI.Shared;
 using IncomeExpenditureTracker.UI.Gatekeeper;
 using IncomeExpenditureTracker.UI.ImportHub;
-// using IncomeExpenditureTracker.UI.Ledger;
+using IncomeExpenditureTracker.UI.TransactionReview;
 using IncomeExpenditureTracker.UI.MasterData;
+using IncomeExpenditureTracker.UI.Reports.ViewModels;
+using IncomeExpenditureTracker.UI.Planning.ViewModels;
 using Microsoft.Extensions.Configuration;
 namespace IncomeExpenditureTracker.DependencyInjection;
 
@@ -127,6 +132,13 @@ public static class ServiceRegistration
         services.AddTransient<SheetPreviewViewModel>();
         services.AddTransient<AccountMappingViewModel>();
 
+        // Transaction Review (Ledger) & Staging Modal
+        services.AddTransient<TransactionReviewViewModel>();
+        services.AddTransient<StagingReviewModalViewModel>();
+
+        // Reports Hub & Planning Hub (Analytics & Future Planning)
+        services.AddTransient<ReportsHubViewModel>();
+        services.AddTransient<PlanningHubViewModel>();
 
         // (Note: FormViewModelBase is an abstract class and cannot be registered in DI)
 
@@ -223,5 +235,18 @@ public static class ServiceRegistration
         services.AddSingleton<ITagService, TagService>();
         services.AddTransient<ITagEngine, TagEngine>();
         services.AddTransient<IDescriptionParser, DescriptionParser>();
+
+        // ---------------------------------------------------------
+        // Analytics & Reporting
+        // ---------------------------------------------------------
+        // Singleton because it maintains no mutable state and can be safely shared across ViewModels
+        services.AddSingleton<IAnalyticsService, AnalyticsService>();
+        services.AddTransient<IExportService, ExportService>();
+
+        // ---------------------------------------------------------
+        // Planning & Forecasting
+        // ---------------------------------------------------------
+        // Singleton because it maintains no mutable state and can be safely shared across ViewModels
+        services.AddSingleton<IPlanningService, PlanningService>();
     }
 }

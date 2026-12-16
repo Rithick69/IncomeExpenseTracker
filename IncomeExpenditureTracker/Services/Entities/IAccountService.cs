@@ -22,6 +22,8 @@ public interface IAccountService
     Task UpdateAccount(Account account, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
     Task DeleteAccount(int accountId, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
 
+    Task<IReadOnlyList<AccountDisplayDto>> GetAccountDisplaysAsync(CancellationToken ct = default);
+
     Task<List<string>> SearchAccountNumbersAsync(string query, CancellationToken ct = default);
     Task<List<string>> SearchCardNumbersAsync(string query, CancellationToken ct = default);
     Task<List<string>> GetDistinctCurrenciesAsync(CancellationToken ct = default);

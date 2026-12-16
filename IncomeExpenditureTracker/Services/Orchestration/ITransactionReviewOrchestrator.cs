@@ -26,4 +26,33 @@ public interface ITransactionReviewOrchestrator
     /// Atomically wipes all transactions associated with an ImportBatchId and removes the batch record.
     /// </summary>
     Task RevertImportBatchAsync(int batchId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Validates and splits a single transaction into multiple child transactions.
+    /// </summary>
+    Task SplitTransactionAsync(int originalId, List<Transaction> children, CancellationToken ct = default);
+
+    Task RevertSplitAsync(int parentId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Links two selected transactions (one debit, one credit) together as a Transfer.
+    /// </summary>
+    Task LinkTransferAsync(int debitTransactionId, int creditTransactionId, int systemTransferTagId, string? memo = null, CancellationToken ct = default);
+
+    Task UnlinkTransferAsync(int transactionId, CancellationToken ct = default);
+
+    Task<decimal> GetTotalGlobalBalanceAsync(CancellationToken ct = default);
+
+    Task<decimal> GetAccountsBalanceSumAsync(IReadOnlyList<int> accountIds, CancellationToken ct = default);
+
+    Task CommitStagedBatchAsync(StagedBatchRequest request, CancellationToken ct = default);
+
+    Task<IReadOnlyList<Transaction>> GetSplitChildrenByParentIdsAsync(IReadOnlyList<int> parentIds, CancellationToken ct = default);
+
+    Task<IReadOnlyList<Transaction>> GetTransactionsByIdsAsync(IReadOnlyList<int> ids, CancellationToken ct = default);
+
+    Task<HydratedTransactionPageDto> GetHydratedPageAsync(
+        TransactionFilterArgs args,
+        IReadOnlyList<int>? selectedAccountIds = null,
+        CancellationToken ct = default);
 }

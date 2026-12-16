@@ -1,0 +1,230 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:IncomeExpenditureTracker.UI.TransactionReview"
+             mc:Ignorable="d" d:DesignWidth="1400" d:DesignHeight="900"
+             x:Class="IncomeExpenditureTracker.UI.TransactionReview.StagingReviewModalView"
+             x:DataType="vm:StagingReviewModalViewModel">
+
+    <!-- Full-Screen Semi-Transparent Scrim -->
+    <Grid Background="{DynamicResource ModalScrimBrush}">
+
+        <!-- Responsive Modal Card (Stretches cleanly on smaller viewports up to 1360x840) -->
+        <Border Classes="Card"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"
+                Margin="24"
+                MaxWidth="1360"
+                MaxHeight="840"
+                Padding="0">
+            <Grid RowDefinitions="Auto,*,Auto">
+
+                <!-- =============================================================
+                     HEADER: Title + Pending Count Badge + Top-Right Close Button
+                     ============================================================= -->
+                <Border Grid.Row="0"
+                        Background="{DynamicResource BackgroundSecondary}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
+                        BorderThickness="0,0,0,1"
+                        Padding="20,16"
+                        CornerRadius="8,8,0,0">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_Ledger_StagingModal_Title}"
+                                       Classes="H2"
+                                       VerticalAlignment="Center" />
+                            <Border Background="{DynamicResource AccentIndigo}"
+                                    CornerRadius="12"
+                                    Padding="10,3"
+                                    VerticalAlignment="Center">
+                                <TextBlock Text="{Binding TotalEditsCount}"
+                                           Foreground="{DynamicResource TextOnAccent}"
+                                           FontSize="12"
+                                           FontWeight="Bold" />
+                            </Border>
+                        </StackPanel>
+
+                        <Button Grid.Column="1"
+                                Content="✕"
+                                Classes="GhostIcon"
+                                Command="{Binding CloseCommand}"
+                                IsEnabled="{Binding !IsCommitting}"
+                                ToolTip.Tip="{DynamicResource Locale_Ledger_StagingModal_CloseTooltip}"
+                                FontSize="20"
+                                Padding="8,4" />
+                    </Grid>
+                </Border>
+
+                <!-- =============================================================
+                     MAIN CONTENT: Responsive Staged Corrections DataGrid
+                     ============================================================= -->
+                <Grid Grid.Row="1" RowDefinitions="Auto,*" Margin="20,14">
+                    <TextBlock Grid.Row="0"
+                               Text="{DynamicResource Locale_Ledger_StagingModal_Subtitle}"
+                               Foreground="{DynamicResource TextSecondary}"
+                               TextWrapping="Wrap"
+                               FontSize="13"
+                               Margin="0,0,0,12" />
+
+                    <DataGrid Grid.Row="1"
+                              ItemsSource="{Binding DisplayRows}"
+                              AutoGenerateColumns="False"
+                              IsReadOnly="True"
+                              GridLinesVisibility="All"
+                              HorizontalGridLinesBrush="{DynamicResource BorderSubtle}"
+                              VerticalGridLinesBrush="{DynamicResource BorderSubtle}"
+                              HeadersVisibility="Column"
+                              CanUserReorderColumns="False"
+                              CanUserResizeColumns="True"
+                              HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Auto"
+                              LoadingRow="OnGridLoadingRow"
+                              UnloadingRow="OnGridUnloadingRow"
+                              FontFeatures="tnum">
+
+                        <DataGrid.Columns>
+                            <!-- Staged Action Type (Indigo left rail on child preview rows) -->
+                            <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_StagingModal_ActionType}"
+                                                    Width="165"
+                                                    MinWidth="120">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
+                                        <Grid>
+                                            <Border Width="3"
+                                                    HorizontalAlignment="Left"
+                                                    Background="{DynamicResource AccentIndigo}"
+                                                    IsVisible="{Binding IsChildPreviewRow}" />
+                                            <TextBlock Text="{Binding ActionSummary}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="10,0,8,0"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource TextPrimary}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- Date -->
+                            <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Date}"
+                                                Binding="{Binding Date, StringFormat='{}{0:dd-MMM-yyyy}', DataType=vm:TransactionCorrectionRowViewModel}"
+                                                Width="115" />
+
+                            <!-- Original Merchant -->
+                            <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_OriginalMerchant}"
+                                                Binding="{Binding OriginalMerchant, DataType=vm:TransactionCorrectionRowViewModel}"
+                                                Width="*"
+                                                MinWidth="180" />
+
+                            <!-- New Payee -->
+                            <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_NewPayee}"
+                                                Binding="{Binding NewPayee, DataType=vm:TransactionCorrectionRowViewModel}"
+                                                Width="140"
+                                                MinWidth="110" />
+
+                            <!-- New Tag -->
+                            <DataGridTextColumn Header="{DynamicResource Locale_Ledger_StagingModal_NewTag}"
+                                                Binding="{Binding NewTag, DataType=vm:TransactionCorrectionRowViewModel}"
+                                                Width="140"
+                                                MinWidth="110" />
+
+                            <!-- Corrected Debit -->
+                            <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Debit}" Width="120">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
+                                        <TextBlock Text="{Binding CorrectedDebit, StringFormat='{}{0:N2}'}"
+                                                   HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource TextDanger}"
+                                                   FontFeatures="tnum"
+                                                   Margin="0,0,12,0" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- Corrected Credit -->
+                            <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Credit}" Width="120">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
+                                        <TextBlock Text="{Binding CorrectedCredit, StringFormat='{}{0:N2}'}"
+                                                   HorizontalAlignment="Right"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource AccentSuccess}"
+                                                   FontFeatures="tnum"
+                                                   Margin="0,0,12,0" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+
+                            <!-- Per-Row Discard Action -->
+                            <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_StagingModal_Actions}"
+                                                    Width="100"
+                                                    CanUserResize="False">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate x:DataType="vm:TransactionCorrectionRowViewModel">
+                                        <Button Content="🗑"
+                                                Classes="GhostIcon"
+                                                Command="{Binding $parent[UserControl].((vm:StagingReviewModalViewModel)DataContext).DiscardCorrectionCommand}"
+                                                CommandParameter="{Binding}"
+                                                IsEnabled="{Binding $parent[UserControl].((vm:StagingReviewModalViewModel)DataContext).CanCommit}"
+                                                ToolTip.Tip="{DynamicResource Locale_Ledger_StagingModal_Discard}"
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                IsVisible="{Binding !IsChildPreviewRow}"
+                                                FontSize="16" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+
+                <!-- =============================================================
+                     FOOTER: Summary + Discard All + Atomic Commit Button
+                     ============================================================= -->
+                <Border Grid.Row="2"
+                        Background="{DynamicResource BackgroundSecondary}"
+                        BorderBrush="{DynamicResource BorderSubtle}"
+                        BorderThickness="0,1,0,0"
+                        Padding="20,14"
+                        CornerRadius="0,0,8,8">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
+                            <TextBlock Text="{Binding FooterSummary}"
+                                       FontWeight="SemiBold"
+                                       FontSize="14"
+                                       Foreground="{DynamicResource TextPrimary}"
+                                       TextWrapping="Wrap" />
+                            <TextBlock Text="{DynamicResource Locale_Ledger_StagingModal_FooterHelper}"
+                                       Foreground="{DynamicResource TextSecondary}"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       Margin="0,3,0,0" />
+                        </StackPanel>
+
+                        <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="{DynamicResource Locale_Ledger_StagingModal_DiscardAllButton}"
+                                    Classes="Danger"
+                                    Command="{Binding DiscardAllCommand}"
+                                    IsEnabled="{Binding CanCommit}"
+                                    FontSize="13"
+                                    Padding="16,10"
+                                    Margin="0,4,10,4"
+                                    VerticalAlignment="Center" />
+
+                            <Button Content="{DynamicResource Locale_Ledger_StagingModal_CommitButton}"
+                                    Classes="Primary"
+                                    Command="{Binding CommitUpdatesCommand}"
+                                    IsEnabled="{Binding CanCommit}"
+                                    FontSize="14"
+                                    FontWeight="Bold"
+                                    Padding="24,10"
+                                    Margin="0,4,0,4"
+                                    VerticalAlignment="Center" />
+                        </WrapPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>
