@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using IncomeExpenditureTracker.UI.Shared;
 
@@ -19,11 +20,19 @@ public partial class TransactionReviewView : UserControl
 {
     private ScrollBar? _verticalScrollBar;
     private bool _isRestoringColumnOrder;
+    private double? _lastAutoMemoWidth;
+    private readonly Dictionary<string, DataGridLength> _initialColumnWidths = new(StringComparer.OrdinalIgnoreCase);
+
     private const double ScrollToTopThreshold = 120.0;
+    private const double DefaultMemoMinWidth = 160.0;
+    private const double FallbackBorderAllowance = 2.0;
+
+    private bool _isMemoAdjustPending;
 
     public TransactionReviewView()
     {
         InitializeComponent();
+        CaptureInitialColumnWidths();
     }
 
     public static readonly AttachedProperty<string?> ColumnKeyProperty =
@@ -37,15 +46,20 @@ public partial class TransactionReviewView : UserControl
         base.OnLoaded(e);
         UiInputGuards.PreventUnfocusedComboBoxWheel(this);
         AddHandler(PointerPressedEvent, OnRootPointerPressed, RoutingStrategies.Tunnel);
+        LedgerDataGrid.AddHandler(PointerReleasedEvent, OnLedgerDataGridPointerReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
         RestoreColumnDisplayOrder();
         AttachVerticalScrollBar();
+        AttachColumnVisibilityTracking();
+        ScheduleMemoAutoFill();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         RemoveHandler(PointerPressedEvent, OnRootPointerPressed);
+        LedgerDataGrid.RemoveHandler(PointerReleasedEvent, OnLedgerDataGridPointerReleased);
         UiInputGuards.DetachUnfocusedComboBoxWheel(this);
         DetachVerticalScrollBar();
+        DetachColumnVisibilityTracking();
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -132,6 +146,8 @@ public partial class TransactionReviewView : UserControl
         }
 
         ResetColumnDisplayOrder();
+        ResetColumnWidths();
+        Dispatcher.UIThread.Post(ScheduleMemoAutoFill, DispatcherPriority.Loaded);
     }
 
     private void RestoreColumnDisplayOrder()
@@ -209,6 +225,116 @@ public partial class TransactionReviewView : UserControl
     }
 
     // =========================================================================
+    // COLUMN WIDTH SNAPSHOT, RESET & VIEWPORT AUTO-FILL
+    // =========================================================================
+
+    private void CaptureInitialColumnWidths()
+    {
+        if (_initialColumnWidths.Count > 0 || LedgerDataGrid == null)
+            return;
+
+        foreach (var column in LedgerDataGrid.Columns)
+        {
+            var key = GetColumnKey(column);
+            if (!string.IsNullOrWhiteSpace(key))
+            {
+                _initialColumnWidths[key] = column.Width;
+            }
+        }
+    }
+
+    private void ResetColumnWidths()
+    {
+        if (LedgerDataGrid == null)
+            return;
+
+        _lastAutoMemoWidth = null;
+
+        foreach (var column in LedgerDataGrid.Columns)
+        {
+            var key = GetColumnKey(column);
+            if (!string.IsNullOrWhiteSpace(key) && _initialColumnWidths.TryGetValue(key, out var initialWidth))
+            {
+                column.Width = initialWidth;
+            }
+        }
+    }
+
+    private void OnLedgerDataGridSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) < 1.0)
+            return;
+
+        Dispatcher.UIThread.Post(ScheduleMemoAutoFill, DispatcherPriority.Loaded);
+    }
+
+    private void OnLedgerDataGridPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.Source is Visual visual && visual.FindAncestorOfType<DataGridColumnHeader>() != null)
+        {
+            Dispatcher.UIThread.Post(ScheduleMemoAutoFill, DispatcherPriority.Loaded);
+        }
+    }
+
+    private void AdjustMemoColumnToFillViewport()
+    {
+        if (LedgerDataGrid == null)
+            return;
+
+        var memoColumn = LedgerDataGrid.Columns
+            .FirstOrDefault(c => string.Equals(GetColumnKey(c), "Memo", StringComparison.OrdinalIgnoreCase));
+
+        if (memoColumn is null || !memoColumn.IsVisible)
+            return;
+
+        var rowsPresenter = LedgerDataGrid
+            .GetVisualDescendants()
+            .OfType<DataGridRowsPresenter>()
+            .FirstOrDefault();
+
+        double viewportWidth;
+        if (rowsPresenter is { Bounds.Width: > 0 })
+        {
+            viewportWidth = rowsPresenter.Bounds.Width;
+        }
+        else
+        {
+            double scrollbarWidth = (_verticalScrollBar is { IsVisible: true } && _verticalScrollBar.Maximum > 0)
+                ? Math.Max(_verticalScrollBar.Bounds.Width, 16.0)
+                : 0.0;
+            viewportWidth = LedgerDataGrid.Bounds.Width - scrollbarWidth - FallbackBorderAllowance;
+        }
+
+        if (viewportWidth <= 0)
+            return;
+
+        double otherVisibleWidth = LedgerDataGrid.Columns
+            .Where(c => !ReferenceEquals(c, memoColumn) && c.IsVisible)
+            .Sum(c => c.ActualWidth > 0 ? c.ActualWidth : (c.Width.IsAbsolute ? c.Width.Value : c.MinWidth));
+
+        double availableForMemo = Math.Floor(viewportWidth - otherVisibleWidth);
+        double targetWidth = Math.Max(DefaultMemoMinWidth, availableForMemo);
+
+        // Prevent dragging Memo's right edge left to expose Avalonia's empty filler column.
+        memoColumn.MinWidth = targetWidth;
+
+        double currentMemoWidth = memoColumn.ActualWidth > 0 ? memoColumn.ActualWidth : memoColumn.Width.Value;
+        bool isUserWidened = _lastAutoMemoWidth.HasValue && currentMemoWidth > _lastAutoMemoWidth.Value + 1.0;
+
+        // Fit cleanly to the viewport unless the user explicitly dragged Memo wider.
+        if (!isUserWidened && Math.Abs(targetWidth - currentMemoWidth) >= 1.0)
+        {
+            memoColumn.Width = new DataGridLength(targetWidth, DataGridLengthUnitType.Pixel);
+            _lastAutoMemoWidth = targetWidth;
+        }
+        else if (targetWidth > currentMemoWidth + 1.0)
+        {
+            memoColumn.Width = new DataGridLength(targetWidth, DataGridLengthUnitType.Pixel);
+            _lastAutoMemoWidth = targetWidth;
+        }
+    }
+
+    // =========================================================================
     // ROW DOUBLE-TAP (GUARDS AGAINST INTERACTIVE CELL CONTROLS)
     // =========================================================================
 
@@ -277,6 +403,11 @@ public partial class TransactionReviewView : UserControl
         {
             UpdateScrollToTopVisibility();
         }
+
+        if (e.Property == RangeBase.MaximumProperty || e.Property == Visual.IsVisibleProperty)
+        {
+            Dispatcher.UIThread.Post(ScheduleMemoAutoFill, DispatcherPriority.Loaded);
+        }
     }
 
     private void UpdateScrollToTopVisibility()
@@ -302,5 +433,50 @@ public partial class TransactionReviewView : UserControl
         }
 
         UpdateScrollToTopVisibility();
+    }
+
+    private void AttachColumnVisibilityTracking()
+    {
+        DetachColumnVisibilityTracking();
+
+        if (LedgerDataGrid == null)
+            return;
+
+        foreach (var column in LedgerDataGrid.Columns)
+        {
+            column.PropertyChanged += OnColumnPropertyChanged;
+        }
+    }
+
+    private void DetachColumnVisibilityTracking()
+    {
+        if (LedgerDataGrid == null)
+            return;
+
+        foreach (var column in LedgerDataGrid.Columns)
+        {
+            column.PropertyChanged -= OnColumnPropertyChanged;
+        }
+    }
+
+    private void OnColumnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == DataGridColumn.IsVisibleProperty)
+        {
+            ScheduleMemoAutoFill();
+        }
+    }
+
+    private void ScheduleMemoAutoFill()
+    {
+        if (_isMemoAdjustPending)
+            return;
+
+        _isMemoAdjustPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            _isMemoAdjustPending = false;
+            AdjustMemoColumnToFillViewport();
+        }, DispatcherPriority.Loaded);
     }
 }

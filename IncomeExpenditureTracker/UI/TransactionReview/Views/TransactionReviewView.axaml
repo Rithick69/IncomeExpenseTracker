@@ -136,6 +136,7 @@
                               CanUserResizeColumns="True"
                               CanUserSortColumns="True"
                               HorizontalScrollBarVisibility="Auto"
+                              SizeChanged="OnLedgerDataGridSizeChanged"
                               ColumnReordered="OnColumnReordered"
                               FontFeatures="tnum"
                               DoubleTapped="OnRowDoubleTapped"
@@ -240,6 +241,7 @@
                             <!-- Col 1: Quick Edit Action Column -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Edit}"
                                                     Width="72"
+                                                    MinWidth="72"
                                                     CanUserReorder="False"
                                                     CanUserResize="False"
                                                     CanUserSort="False">
@@ -328,7 +330,8 @@
                                                 vm:TransactionReviewView.ColumnKey="Date"
                                                 IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowDate}"
                                                 Binding="{Binding Date, StringFormat='{}{0:dd-MMM-yyyy}', DataType=vm:TransactionRowViewModel}"
-                                                Width="115" />
+                                                Width="115"
+                                                MinWidth="110" />
 
                             <!-- Account Column -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Account}"
@@ -415,20 +418,23 @@
                                                 vm:TransactionReviewView.ColumnKey="Payee"
                                                 IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowPayee}"
                                                 Binding="{Binding PayeeName, DataType=vm:TransactionRowViewModel}"
-                                                Width="140" />
+                                                Width="140"
+                                                MinWidth="120" />
 
                             <!-- Tag Column -->
                             <DataGridTextColumn Header="{DynamicResource Locale_Ledger_Grid_Tag}"
                                                 vm:TransactionReviewView.ColumnKey="Tag"
                                                 IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowTag}"
                                                 Binding="{Binding TagName, DataType=vm:TransactionRowViewModel}"
-                                                Width="135" />
+                                                Width="135"
+                                                MinWidth="115" />
 
                             <!-- Debit Column -->
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Debit}"
                                                     vm:TransactionReviewView.ColumnKey="Debit"
                                                     IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowDebit}"
                                                     Width="120"
+                                                    MinWidth="105"
                                                     SortMemberPath="Debit">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
@@ -448,6 +454,7 @@
                                                     vm:TransactionReviewView.ColumnKey="Credit"
                                                     IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowCredit}"
                                                     Width="120"
+                                                    MinWidth="105"
                                                     SortMemberPath="Credit">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate x:DataType="vm:TransactionRowViewModel">
@@ -467,6 +474,7 @@
                                                     vm:TransactionReviewView.ColumnKey="Status"
                                                     IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowStatus}"
                                                     Width="90"
+                                                    MinWidth="80"
                                                     CanUserSort="False">
                                 <DataGridTemplateColumn.Header>
                                     <TextBlock Text="{DynamicResource Locale_Ledger_Grid_Status}"
@@ -496,7 +504,7 @@
                             <DataGridTemplateColumn Header="{DynamicResource Locale_Ledger_Grid_Memo}"
                                                     vm:TransactionReviewView.ColumnKey="Memo"
                                                     IsVisible="{Binding #TransactionReviewRoot.((vm:TransactionReviewViewModel)DataContext).ColumnVisibility.ShowMemo}"
-                                                    Width="*"
+                                                    Width="240"
                                                     MinWidth="160"
                                                     CanUserSort="False">
                                 <DataGridTemplateColumn.CellTemplate>
@@ -520,7 +528,7 @@
                             Classes="FloatingFab"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Bottom"
-                            Margin="0,0,24,18"
+                            Margin="0,0,24,28"
                             ZIndex="30"
                             IsVisible="False"
                             Click="OnScrollToTopClicked"
