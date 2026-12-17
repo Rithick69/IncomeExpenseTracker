@@ -1,16 +1,24 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
 using IncomeExpenditureTracker.UI.Shared;
 
+/// <summary>
+/// _propertyDebounceCts (Per-field timer): Previously, one shared timer (_debounceCts) cancelled Field A's uniqueness check if you quickly tabbed into Field B. Giving each field its own dictionary entry stops fields from cancelling each other.
+/// _propertyValidationVersions (Latest-request counter): Each keystroke increments a number (1 → 2 → 3). If check #1 finishes after check #2, its version no longer matches the latest number, so its stale result is thrown away.
+/// IsValidating & IsSaving (Button locks): Disables the Save button while a uniqueness check is still running (preventing saving before the DB answers) and while a save is already in flight (preventing double-click duplicate inserts).
+/// ViewToken (Safe modal close): Captures ViewCts.Token once in the constructor so background checks still see the cancellation signal if the user closes the modal mid-flight, without crashing with ObjectDisposedException.
+/// </summary>
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public abstract partial class FormViewModelBase : ViewModelBase, INotifyDataErrorInfo
@@ -18,99 +26,207 @@ namespace IncomeExpenditureTracker.UI.MasterData
         protected readonly IMasterDataOrchestrator Orchestrator;
         protected readonly IApplicationBroker _broker;
         protected readonly CancellationTokenSource ViewCts = new();
-        private CancellationTokenSource? _debounceCts;
+        protected CancellationToken ViewToken { get; }
+
+        private readonly ConcurrentDictionary<string, CancellationTokenSource> _propertyDebounceCts = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, long> _propertyValidationVersions = new(StringComparer.Ordinal);
+        private int _activeValidationCount;
+        private bool _isDisposed;
 
         public bool IsUpdateMode { get; }
         protected int? ExcludeId { get; }
 
-        protected FormViewModelBase(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? entityId) : base(broker)
+        [ObservableProperty]
+        [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+        [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
+        private bool _isSaving;
+
+        [ObservableProperty]
+        [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+        private bool _isValidating;
+
+        protected FormViewModelBase(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? entityId)
+            : base(broker)
         {
-            Orchestrator = orchestrator;
-            _broker = broker;
+            Orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
+            _broker = broker ?? throw new ArgumentNullException(nameof(broker));
             ExcludeId = entityId;
             IsUpdateMode = entityId.HasValue;
+            ViewToken = ViewCts.Token;
         }
 
         // --- ABSTRACT METHODS FOR CHILD CLASSES ---
         protected abstract Task ExecuteSaveAsync(CancellationToken ct);
         protected abstract bool CanSave();
 
-        // --- DEBOUNCED UNIQUE VALIDATION ENGINE ---
-        private readonly Dictionary<string, List<string>> _errors = new();
-        public bool HasErrors => _errors.Any();
+        // --- VALIDATION ENGINE (INotifyDataErrorInfo) ---
+        private readonly Dictionary<string, List<string>> _errors = new(StringComparer.Ordinal);
+        public bool HasErrors => _errors.Count > 0;
         public event EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged;
 
-        protected async void ValidateUniqueAsync(DomainEntity entityType, string propertyName, string value, string errorMessage)
+        protected void ValidateUniqueAsync(DomainEntity entityType, string propertyName, string value, string errorMessage)
         {
-            _debounceCts?.Cancel();
-            _debounceCts = new CancellationTokenSource();
-            var token = _debounceCts.Token;
+            _ = ValidateUniqueCoreAsync(
+                propertyName,
+                isEmpty: string.IsNullOrWhiteSpace(value),
+                emptyMessage: $"{propertyName} is required.",
+                checkAsync: token => Orchestrator.IsUniqueAsync(entityType, propertyName, value.Trim(), ExcludeId, token),
+                duplicateMessage: errorMessage);
+        }
+
+        protected void ValidateUniqueCompositeAsync(
+            DomainEntity entityType,
+            Dictionary<string, object> properties,
+            string errorPropertyName,
+            string errorMessage)
+        {
+            _ = ValidateUniqueCoreAsync(
+                errorPropertyName,
+                isEmpty: false,
+                emptyMessage: null,
+                checkAsync: token => Orchestrator.IsUniqueAsync(entityType, properties, ExcludeId, token),
+                duplicateMessage: errorMessage);
+        }
+
+        /// <summary>Cancels any in-flight debounced uniqueness check for a property (e.g., when cleared).</summary>
+        protected void CancelPropertyValidation(string propertyName)
+        {
+            _propertyValidationVersions.AddOrUpdate(propertyName, 1, (_, v) => v + 1);
+            if (_propertyDebounceCts.TryRemove(propertyName, out var prev))
+            {
+                try { prev.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+
+        private async Task ValidateUniqueCoreAsync(
+            string propertyName,
+            bool isEmpty,
+            string? emptyMessage,
+            Func<CancellationToken, Task<bool>> checkAsync,
+            string duplicateMessage)
+        {
+            if (_isDisposed) return;
+
+            long version = _propertyValidationVersions.AddOrUpdate(propertyName, 1, (_, v) => v + 1);
+            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ViewToken);
+            var previousCts = _propertyDebounceCts.AddOrUpdate(propertyName, linkedCts, (_, old) =>
+            {
+                try { old.Cancel(); } catch (ObjectDisposedException) { }
+                return linkedCts;
+            });
 
             ClearError(propertyName);
 
-            if (string.IsNullOrWhiteSpace(value))
+            if (isEmpty && !string.IsNullOrEmpty(emptyMessage))
             {
-                AddError(propertyName, $"{propertyName} is required.");
+                linkedCts.Dispose();
+                AddError(propertyName, emptyMessage);
                 return;
             }
 
+            IncrementActiveValidation();
             try
             {
-                await Task.Delay(300, token); // Debounce
-                bool isUnique = await Orchestrator.IsUniqueAsync(entityType, propertyName, value, ExcludeId, token);
+                await Task.Delay(300, linkedCts.Token);
+                bool isUnique = await checkAsync(linkedCts.Token);
 
-                if (!isUnique) AddError(propertyName, errorMessage);
+                // Latest-request guard: ignore stale results if user kept typing
+                if (!_isDisposed &&
+                    !linkedCts.IsCancellationRequested &&
+                    _propertyValidationVersions.TryGetValue(propertyName, out var latest) &&
+                    latest == version)
+                {
+                    if (!isUnique)
+                        AddError(propertyName, duplicateMessage);
+                }
             }
-            catch (TaskCanceledException) { /* Ignored */ }
+            catch (OperationCanceledException)
+            {
+                // Expected when user keeps typing or closes the modal
+            }
+            catch (Exception)
+            {
+                if (!_isDisposed &&
+                    _propertyValidationVersions.TryGetValue(propertyName, out var latest) &&
+                    latest == version)
+                {
+                    AddError(propertyName, "Unable to verify uniqueness right now. Please try again.");
+                }
+            }
+            finally
+            {
+                if (_propertyDebounceCts.TryGetValue(propertyName, out var current) && ReferenceEquals(current, linkedCts))
+                    _propertyDebounceCts.TryRemove(propertyName, out _);
+
+                linkedCts.Dispose();
+                DecrementActiveValidation();
+            }
         }
 
-        protected async void ValidateUniqueCompositeAsync(DomainEntity entityType, Dictionary<string, object> properties, string errorPropertyName, string errorMessage)
+        private void IncrementActiveValidation()
         {
-            _debounceCts?.Cancel();
-            _debounceCts = new CancellationTokenSource();
-            var token = _debounceCts.Token;
+            if (Interlocked.Increment(ref _activeValidationCount) == 1)
+                RunOnUIThread(() => { if (!_isDisposed) IsValidating = true; });
+        }
 
-            ClearError(errorPropertyName);
-
-            try
+        private void DecrementActiveValidation()
+        {
+            if (Interlocked.Decrement(ref _activeValidationCount) <= 0)
             {
-                await Task.Delay(300, token); // Debounce
-
-                // Calls the overload: IsUniqueAsync(DomainEntity, Dictionary<string, object>, int?, CancellationToken)
-                bool isUnique = await Orchestrator.IsUniqueAsync(entityType, properties, ExcludeId, token);
-
-                if (!isUnique) AddError(errorPropertyName, errorMessage);
+                Interlocked.Exchange(ref _activeValidationCount, 0);
+                RunOnUIThread(() => { if (!_isDisposed) IsValidating = false; });
             }
-            catch (TaskCanceledException) { /* Ignored if typing continues */ }
         }
 
         protected void AddError(string propertyName, string error)
         {
-            _errors[propertyName] = new List<string> { error };
-            ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(propertyName));
-            SaveCommand.NotifyCanExecuteChanged();
+            RunOnUIThread(() =>
+            {
+                if (_isDisposed) return;
+                _errors[propertyName] = new List<string> { error };
+                ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(propertyName));
+                SaveCommand.NotifyCanExecuteChanged();
+            });
         }
 
         protected void ClearError(string propertyName)
         {
-            if (_errors.Remove(propertyName))
+            RunOnUIThread(() =>
             {
-                ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(propertyName));
-                SaveCommand.NotifyCanExecuteChanged();
-            }
+                if (_isDisposed) return;
+                if (_errors.Remove(propertyName))
+                {
+                    ErrorsChanged?.Invoke(this, new DataErrorsChangedEventArgs(propertyName));
+                    SaveCommand.NotifyCanExecuteChanged();
+                }
+            });
         }
 
-        public IEnumerable GetErrors(string? propertyName) => propertyName != null && _errors.TryGetValue(propertyName, out var errors) ? errors : Enumerable.Empty<string>();
+        public IEnumerable GetErrors(string? propertyName) =>
+            propertyName != null && _errors.TryGetValue(propertyName, out var errors)
+                ? errors
+                : Enumerable.Empty<string>();
 
         // --- STANDARDIZED MODAL LIFECYCLE ---
-        [RelayCommand(CanExecute = nameof(CanSave))]
+        private bool CanExecuteSave() => !IsSaving && !IsValidating && !HasErrors && CanSave();
+        private bool CanCancel() => !IsSaving;
+
+        [RelayCommand(CanExecute = nameof(CanExecuteSave))]
         public async Task SaveAsync()
         {
-            _broker.Send(new ToggleLoadingMessage(true)); // Lock UI
+            if (IsSaving || IsValidating || HasErrors || !CanSave() || _isDisposed)
+                return;
+
+            IsSaving = true;
+            _broker.Send(new ToggleLoadingMessage(true));
             try
             {
-                await ExecuteSaveAsync(ViewCts.Token);
-                _broker.Send(new CloseModalMessage()); // Close on success
+                await ExecuteSaveAsync(ViewToken);
+                _broker.Send(new CloseModalMessage());
+            }
+            catch (OperationCanceledException)
+            {
+                // Modal closed or operation cancelled mid-flight
             }
             catch (Exception ex)
             {
@@ -118,20 +234,29 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
             finally
             {
-                _broker.Send(new ToggleLoadingMessage(false)); // Unlock UI
+                IsSaving = false;
+                _broker.Send(new ToggleLoadingMessage(false));
             }
         }
 
-        [RelayCommand]
+        [RelayCommand(CanExecute = nameof(CanCancel))]
         public void Cancel() => _broker.Send(new CloseModalMessage());
 
         public override void Dispose()
         {
-            _debounceCts?.Cancel();
-            _debounceCts?.Dispose();
-            ViewCts.Cancel();
-            ViewCts.Dispose();
+            if (_isDisposed) return;
+            _isDisposed = true;
+
+            foreach (var kvp in _propertyDebounceCts)
+            {
+                try { kvp.Value.Cancel(); } catch (ObjectDisposedException) { }
+            }
+            _propertyDebounceCts.Clear();
+
+            try { ViewCts.Cancel(); } catch (ObjectDisposedException) { }
+
             base.Dispose();
+            GC.SuppressFinalize(this);
         }
     }
 }

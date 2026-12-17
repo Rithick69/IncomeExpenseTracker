@@ -24,5 +24,7 @@ public interface IImportBatchService
 
     Task<List<ImportBatch>> GetAllImportBatches(CancellationToken ct = default);
 
+    Task<PagedResult<ImportBatch>> GetPagedImportBatchesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+
     Task<int> GetIdByFileName(string filename, CancellationToken ct = default);
 }

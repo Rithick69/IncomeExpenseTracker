@@ -129,6 +129,42 @@ public class TagService : ITagService, IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns all Tags joined with their SubCategory and Category names for Tier-1 lazy display.
+    /// </summary>
+    public async Task<IReadOnlyList<TagHierarchyDto>> GetAllTagsWithHierarchyAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+
+            const string sql = @"
+                SELECT
+                    t.Id AS TagId,
+                    t.Name AS TagName,
+                    s.Id AS SubCategoryId,
+                    s.Name AS SubCategoryName,
+                    c.Id AS CategoryId,
+                    c.Name AS CategoryName
+                FROM Tags t
+                LEFT JOIN SubCategories s ON t.SubCategoryId = s.Id
+                LEFT JOIN Categories c ON s.CategoryId = c.Id
+                ORDER BY t.Name COLLATE NOCASE ASC;";
+
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var rows = await conn.QueryAsync<TagHierarchyDto>(new CommandDefinition(sql, cancellationToken: cancelToken));
+                return (IReadOnlyList<TagHierarchyDto>)rows.ToList();
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch all tags with hierarchy.");
+            throw;
+        }
+    }
+
     public async Task<int> GetTagIdByName(string name, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -502,6 +538,138 @@ public class TagService : ITagService, IDisposable
                 throw;
             }
         }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
+
+    /// <summary>
+    /// Fetches a single page of TagRules joined with Tag/SubCategory/Category hierarchy.
+    /// Supports text search (Keyword or TagName), Priority filter, and multi-select Tag filters.
+    /// </summary>
+    public async Task<PagedResult<TagRuleHierarchyDto>> GetPagedTagRulesAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var req = (request ?? new TaxonomyPageRequest()).Normalize();
+
+        try
+        {
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var conditions = new List<string>();
+                var parameters = new DynamicParameters();
+                parameters.Add("Limit", req.Limit);
+                parameters.Add("Offset", req.Offset);
+
+                // 1. Text search matches either the rule keyword or its target tag name
+                if (!string.IsNullOrEmpty(req.SearchText))
+                {
+                    conditions.Add("(tr.Keyword LIKE @Search ESCAPE '\\' OR t.Name LIKE @Search ESCAPE '\\')");
+                    parameters.Add("Search", SqlLikeHelper.ToContainsPattern(req.SearchText));
+                }
+
+                // 2. Priority tier dropdown filter
+                if (string.Equals(req.PrimaryFilter, "High Priority", StringComparison.OrdinalIgnoreCase))
+                {
+                    conditions.Add("tr.Priority >= 10");
+                }
+                else if (string.Equals(req.PrimaryFilter, "Standard Priority", StringComparison.OrdinalIgnoreCase))
+                {
+                    conditions.Add("tr.Priority < 10");
+                }
+
+                // 3. Multi-select Tag name filter
+                if (req.SelectedFilters is { Count: > 0 })
+                {
+                    conditions.Add("t.Name IN @TagNames");
+                    parameters.Add("TagNames", req.SelectedFilters);
+                }
+
+                var whereClause = conditions.Count > 0
+                    ? "WHERE " + string.Join(" AND ", conditions)
+                    : string.Empty;
+
+                // Note: Fixed tr.TagId AS TagId (previously aliased tr.Id AS TagId in MasterDataOrchestrator)
+                var pageSql = $@"
+                SELECT
+                    tr.Id AS TagRuleId,
+                    tr.TagId AS TagId,
+                    t.Name AS TagName,
+                    tr.Keyword,
+                    s.Id AS SubCategoryId,
+                    s.Name AS SubCategoryName,
+                    c.Id AS CategoryId,
+                    c.Name AS CategoryName,
+                    tr.Priority
+                FROM TagRules tr
+                INNER JOIN Tags t ON tr.TagId = t.Id
+                LEFT JOIN SubCategories s ON t.SubCategoryId = s.Id
+                LEFT JOIN Categories c ON s.CategoryId = c.Id
+                {whereClause}
+                ORDER BY tr.Priority DESC, tr.Keyword COLLATE NOCASE ASC, tr.Id DESC
+                LIMIT @Limit OFFSET @Offset;";
+
+                var items = (await conn.QueryAsync<TagRuleHierarchyDto>(
+                    new CommandDefinition(pageSql, parameters, cancellationToken: cancelToken))).ToList();
+
+                int totalCount;
+                if (req.Offset == 0 && items.Count < req.Limit)
+                {
+                    totalCount = items.Count;
+                }
+                else
+                {
+                    var countSql = $@"
+                    SELECT COUNT(1)
+                    FROM TagRules tr
+                    INNER JOIN Tags t ON tr.TagId = t.Id
+                    {whereClause};";
+                    totalCount = await conn.ExecuteScalarAsync<int>(
+                        new CommandDefinition(countSql, parameters, cancellationToken: cancelToken));
+                }
+
+                return new PagedResult<TagRuleHierarchyDto>
+                {
+                    Items = items,
+                    TotalCount = totalCount
+                };
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch paged tag rules (Offset={Offset}, Limit={Limit}).", req.Offset, req.Limit);
+            throw;
+        }
+    }
+
+
+    /// <summary>
+    /// Returns all distinct Tag names that have at least one TagRule, so the filter dropdown
+    /// reflects the entire database rather than just the currently loaded page.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> GetDistinctRuleTagNamesAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+
+            const string sql = @"
+                SELECT DISTINCT t.Name
+                FROM TagRules tr
+                INNER JOIN Tags t ON tr.TagId = t.Id
+                WHERE t.Name IS NOT NULL AND t.Name != ''
+                ORDER BY t.Name COLLATE NOCASE ASC;";
+
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var names = await conn.QueryAsync<string>(new CommandDefinition(sql, cancellationToken: cancelToken));
+                return (IReadOnlyList<string>)names.ToList();
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch distinct rule by tag names.");
+            throw;
+        }
     }
 
     public async Task<int> AddRuleAsync(string keyword, int tagId, CancellationToken ct = default)

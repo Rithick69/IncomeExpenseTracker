@@ -20,6 +20,9 @@ public interface ISynonymService
     // Read only access is provided to ensure that the collection cannot be modified, maintaining data integrity.
     Task<IEnumerable<Synonyms>> GetAllSynonyms(CancellationToken ct = default);
 
+    Task<PagedResult<SynonymsHierarchyDto>> GetPagedSynonymsAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+    Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)> GetSynonymFilterMetadataAsync(string? category = null, CancellationToken ct = default);
+
     // Called when the user maps an unknown column in the preview UI
     Task LearnFromCorrectionAsync(string rawSynonym, string fieldType, string category, CancellationToken ct = default);
 

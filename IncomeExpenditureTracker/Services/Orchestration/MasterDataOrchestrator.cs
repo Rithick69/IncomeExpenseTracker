@@ -187,23 +187,19 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
 
     public async Task<IEnumerable<TagHierarchyDto>> GetAllTagsWithHierarchyAsync(CancellationToken ct = default)
     {
-        return await _database.ExecuteWithRetryAsync(async (conn, tx) =>
+        try
         {
-            const string sql = @"
-            SELECT
-                t.Id AS TagId,
-                t.Name AS TagName,
-                s.Id AS SubCategoryId,
-                s.Name AS SubCategoryName,
-                c.Id AS CategoryId,
-                c.Name AS CategoryName
-            FROM Tags t
-            LEFT JOIN SubCategories s ON t.SubCategoryId = s.Id
-            LEFT JOIN Categories c ON s.CategoryId = c.Id
-            ORDER BY t.Name;";
-
-            return await conn.QueryAsync<TagHierarchyDto>(sql);
-        }, ct);
+            return await _tagService.GetAllTagsWithHierarchyAsync(ct);
+        }
+        catch (Exception)
+        {
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Tag,
+                CrudOperation.Read,
+                "Locale_Error_Get_AllTagsWithHierarchy"
+            ));
+            throw;
+        }
     }
 
     public async Task<IEnumerable<SubCategoryHierarchyDto>> GetAllSubCategoriesWithHierarchyAsync(CancellationToken ct = default)

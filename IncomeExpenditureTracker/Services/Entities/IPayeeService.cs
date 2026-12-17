@@ -29,6 +29,8 @@ namespace IncomeExpenditureTracker.Services.Entities
         /// </summary>
         Task ExecuteRetroactiveSweepAsync(string source, int payeeId, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
 
+        Task<PagedResult<Payee>> GetPagedPayeesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+
         /// <summary>
         /// Returns the zero-lock flat dictionary
         /// </summary>

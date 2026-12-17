@@ -9,6 +9,7 @@ using Dapper;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Database;
 using IncomeExpenditureTracker.Services.Messaging;
+using IncomeExpenditureTracker.Services.Helpers;
 using Microsoft.Extensions.Logging;
 
 namespace IncomeExpenditureTracker.Services.Entities
@@ -150,6 +151,84 @@ namespace IncomeExpenditureTracker.Services.Entities
             catch (OperationCanceledException)
             {
                 throw; // Bubble up silently for the UI router
+            }
+        }
+
+        /// <summary>
+        /// Fetches a single page of Payees directly from SQLite with optional search and mapping-status filtering.
+        /// Bypasses the full-table RAM cache so large Payee tables never bloat UI memory.
+        /// </summary>
+        public async Task<PagedResult<Payee>> GetPagedPayeesAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            var req = (request ?? new TaxonomyPageRequest()).Normalize();
+
+            try
+            {
+                return await _db.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                {
+                    var conditions = new List<string>();
+                    var parameters = new DynamicParameters();
+                    parameters.Add("Limit", req.Limit);
+                    parameters.Add("Offset", req.Offset);
+
+                    // 1. Optional case-insensitive text search on Payee Name
+                    if (!string.IsNullOrEmpty(req.SearchText))
+                    {
+                        conditions.Add("p.Name LIKE @Search ESCAPE '\\'");
+                        parameters.Add("Search", SqlLikeHelper.ToContainsPattern(req.SearchText));
+                    }
+
+                    // 2. Optional mapping filter ("With Mappings" vs "Unmapped") using EXISTS for fast index lookup
+                    if (string.Equals(req.PrimaryFilter, "With Mappings", StringComparison.OrdinalIgnoreCase))
+                    {
+                        conditions.Add("EXISTS (SELECT 1 FROM PayeeMappings pm WHERE pm.PayeeId = p.Id)");
+                    }
+                    else if (string.Equals(req.PrimaryFilter, "Unmapped", StringComparison.OrdinalIgnoreCase))
+                    {
+                        conditions.Add("NOT EXISTS (SELECT 1 FROM PayeeMappings pm WHERE pm.PayeeId = p.Id)");
+                    }
+
+                    var whereClause = conditions.Count > 0
+                        ? "WHERE " + string.Join(" AND ", conditions)
+                        : string.Empty;
+
+                    var pageSql = $@"
+                SELECT p.Id, p.Name, p.IsDefaultIncomeSource, p.CreatedDate
+                FROM Payees p
+                {whereClause}
+                ORDER BY p.Name COLLATE NOCASE ASC, p.Id ASC
+                LIMIT @Limit OFFSET @Offset;";
+
+                    var items = (await conn.QueryAsync<Payee>(
+                        new CommandDefinition(pageSql, parameters, cancellationToken: cancelToken))).ToList();
+
+                    // Optimization: If Page 1 already returned fewer rows than the page limit,
+                    // we know the exact total count without running a second COUNT(1) query.
+                    int totalCount;
+                    if (req.Offset == 0 && items.Count < req.Limit)
+                    {
+                        totalCount = items.Count;
+                    }
+                    else
+                    {
+                        var countSql = $"SELECT COUNT(1) FROM Payees p {whereClause};";
+                        totalCount = await conn.ExecuteScalarAsync<int>(
+                            new CommandDefinition(countSql, parameters, cancellationToken: cancelToken));
+                    }
+
+                    return new PagedResult<Payee>
+                    {
+                        Items = items,
+                        TotalCount = totalCount
+                    };
+                }, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to fetch paged payees (Offset={Offset}, Limit={Limit}).", req.Offset, req.Limit);
+                throw;
             }
         }
 

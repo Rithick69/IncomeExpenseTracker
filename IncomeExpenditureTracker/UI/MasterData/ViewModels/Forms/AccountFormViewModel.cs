@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
@@ -9,22 +8,29 @@ using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class AccountFormViewModel : FormViewModelBase
     {
+        private bool _hasExistingAccountNumber;
+        private bool _hasExistingCardNumber;
+
         [ObservableProperty] private bool _isAccountNumberEnabled = true;
         [ObservableProperty] private bool _isCardNumberEnabled = true;
 
+        // Dynamic watermarks: show masked stored value in Edit mode ("•••• 1234 (leave blank to keep)")
+        [ObservableProperty] private string _accountNumberWatermark = "e.g., 1234567890";
+        [ObservableProperty] private string _cardNumberWatermark = "e.g., 4532-XXXX-XXXX-1234";
+
         // --- AUTO-COMPLETE BINDINGS ---
-        public ObservableCollection<string> AvailableEntities { get; } = new();
+        public RangeObservableCollection<string> AvailableEntities { get; } = new();
         public ObservableCollection<string> AvailableAccountTypes { get; } = new()
         {
             "Checking", "Savings", "Credit Card", "Cash", "Demat", "Loan", "FD", "RD"
         };
-
-        public ObservableCollection<string> AvailableCurrencies { get; } = new();
+        public RangeObservableCollection<string> AvailableCurrencies { get; } = new();
 
         // --- FORM FIELDS ---
         private string _entityName = string.Empty;
@@ -43,18 +49,30 @@ namespace IncomeExpenditureTracker.UI.MasterData
                     if (!string.IsNullOrWhiteSpace(value))
                     {
                         IsCardNumberEnabled = false;
-                        CardNumber = string.Empty; // Safely clears the other box
+                        CardNumber = string.Empty;
+                        CancelPropertyValidation(nameof(CardNumber));
                         ClearError(nameof(CardNumber));
 
-                        ValidateUniqueAsync(DomainEntity.Account, nameof(AccountNumber), value, "This Account Number is already registered.");
+                        var check = InputValidator.ValidateTaxonomyName(value, "Account Number", isRequired: true, maxLength: 50);
+                        if (!check.IsValid)
+                        {
+                            CancelPropertyValidation(nameof(AccountNumber));
+                            AddError(nameof(AccountNumber), check.ErrorMessage!);
+                        }
+                        else
+                        {
+                            ValidateUniqueAsync(DomainEntity.Account, nameof(AccountNumber), check.Value, "This Account Number is already registered.");
+                        }
                     }
                     else
                     {
-                        IsCardNumberEnabled = true;
+                        CancelPropertyValidation(nameof(AccountNumber));
                         ClearError(nameof(AccountNumber));
+                        // In Edit mode for an existing account-number record, keep CardNumber disabled
+                        IsCardNumberEnabled = !_hasExistingAccountNumber;
                     }
 
-                    SaveCommand.NotifyCanExecuteChanged(); // Re-evaluate the OR condition
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -70,18 +88,29 @@ namespace IncomeExpenditureTracker.UI.MasterData
                     if (!string.IsNullOrWhiteSpace(value))
                     {
                         IsAccountNumberEnabled = false;
-                        AccountNumber = string.Empty; // Safely clears the other box
+                        AccountNumber = string.Empty;
+                        CancelPropertyValidation(nameof(AccountNumber));
                         ClearError(nameof(AccountNumber));
 
-                        ValidateUniqueAsync(DomainEntity.Account, nameof(CardNumber), value, "This Card Number is already registered.");
+                        var check = InputValidator.ValidateTaxonomyName(value, "Card Number", isRequired: true, maxLength: 50);
+                        if (!check.IsValid)
+                        {
+                            CancelPropertyValidation(nameof(CardNumber));
+                            AddError(nameof(CardNumber), check.ErrorMessage!);
+                        }
+                        else
+                        {
+                            ValidateUniqueAsync(DomainEntity.Account, nameof(CardNumber), check.Value, "This Card Number is already registered.");
+                        }
                     }
                     else
                     {
-                        IsAccountNumberEnabled = true;
+                        CancelPropertyValidation(nameof(CardNumber));
                         ClearError(nameof(CardNumber));
+                        IsAccountNumberEnabled = !_hasExistingCardNumber;
                     }
 
-                    SaveCommand.NotifyCanExecuteChanged(); // Re-evaluate the OR condition
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -93,7 +122,11 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _accountType, value))
                 {
-                    SaveCommand.NotifyCanExecuteChanged(); // Re-evaluate the OR condition
+                    var check = InputValidator.ValidateTaxonomyName(value, "Account Type", isRequired: false, maxLength: 40);
+                    if (!check.IsValid) AddError(nameof(AccountType), check.ErrorMessage!);
+                    else ClearError(nameof(AccountType));
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -105,7 +138,11 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _entityName, value))
                 {
-                    SaveCommand.NotifyCanExecuteChanged(); // Re-evaluate the OR condition
+                    var check = InputValidator.ValidateTaxonomyName(value, "Institution", isRequired: false, maxLength: 60);
+                    if (!check.IsValid) AddError(nameof(EntityName), check.ErrorMessage!);
+                    else ClearError(nameof(EntityName));
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -117,7 +154,11 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _creditLimit, value))
                 {
-                    SaveCommand.NotifyCanExecuteChanged(); // Re-evaluate the OR condition
+                    var check = InputValidator.ValidateDecimal(value, "Credit Limit", isRequired: false, min: 0m, allowZero: true);
+                    if (!check.IsValid) AddError(nameof(CreditLimit), check.ErrorMessage!);
+                    else ClearError(nameof(CreditLimit));
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -132,84 +173,105 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             try
             {
-                // Load base currency from encrypted user settings (Single-Currency Profile Rule)
-                var baseCurrency = await Orchestrator.GetUserSettingsAsync("BaseCurrency", ViewCts.Token) ?? "INR";
+                var currencyTask = Orchestrator.GetUserSettingsAsync("BaseCurrency", ViewToken);
+                var entitiesTask = Orchestrator.GetAllEntitiesAsync(ViewToken);
+                var displaysTask = IsUpdateMode
+                    ? Orchestrator.GetAccountDisplaysAsync(ViewToken)
+                    : Task.FromResult<System.Collections.Generic.IReadOnlyList<AccountDisplayDto>>(Array.Empty<AccountDisplayDto>());
 
-                // Hydrate Entities for the AutoCompleteBox
-                var entities = await Orchestrator.GetAllEntitiesAsync(ViewCts.Token);
+                await Task.WhenAll(currencyTask, entitiesTask, displaysTask);
 
-                var allAccounts = await Orchestrator.GetAllAccountsAsync(ViewCts.Token);
-                var existing = allAccounts.FirstOrDefault(a => a.Id == ExcludeId);
+                var baseCurrency = currencyTask.Result ?? "INR";
+                var entityNames = entitiesTask.Result
+                    .Where(e => !string.IsNullOrWhiteSpace(e.Name))
+                    .Select(e => e.Name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n)
+                    .ToList();
+
+                var existing = IsUpdateMode
+                    ? displaysTask.Result.FirstOrDefault(a => a.Id == ExcludeId)
+                    : null;
 
                 RunOnUIThread(() =>
                 {
-                    AvailableCurrencies.Clear();
-                    AvailableCurrencies.Add(baseCurrency);
-                    // Auto-select the currency
-                    Currency = baseCurrency;
-                    AvailableEntities.Clear();
-                    foreach (var e in entities) if (!string.IsNullOrEmpty(e.Name)) AvailableEntities.Add(e.Name);
+                    AvailableCurrencies.ReplaceAll(new[] { baseCurrency });
+                    Currency = !string.IsNullOrWhiteSpace(existing?.Currency) ? existing.Currency : baseCurrency;
+                    AvailableEntities.ReplaceAll(entityNames);
 
                     if (existing != null)
                     {
-                        _accountNumber = existing.AccountNumber ?? ""; // Set underlying field to bypass validation on load
-                        _cardNumber = existing.CardNumber ?? "";
+                        _hasExistingAccountNumber = existing.HasAccountNumber;
+                        _hasExistingCardNumber = existing.HasCardNumber;
 
-                        // Enforce mutual exclusion on initial load
-                        IsCardNumberEnabled = string.IsNullOrWhiteSpace(_accountNumber);
-                        IsAccountNumberEnabled = string.IsNullOrWhiteSpace(_cardNumber);
+                        // Never materialize raw numbers into TextBoxes; show masked hint as watermark instead.
+                        _accountNumber = string.Empty;
+                        _cardNumber = string.Empty;
+
+                        if (_hasExistingAccountNumber && !string.IsNullOrWhiteSpace(existing.MaskedNumber))
+                            AccountNumberWatermark = $"{existing.MaskedNumber} (leave blank to keep)";
+
+                        if (_hasExistingCardNumber && !string.IsNullOrWhiteSpace(existing.MaskedNumber))
+                            CardNumberWatermark = $"{existing.MaskedNumber} (leave blank to keep)";
+
+                        IsAccountNumberEnabled = _hasExistingAccountNumber || !_hasExistingCardNumber;
+                        IsCardNumberEnabled = _hasExistingCardNumber || !_hasExistingAccountNumber;
 
                         OnPropertyChanged(nameof(AccountNumber));
                         OnPropertyChanged(nameof(CardNumber));
 
-                        EntityName = existing.EntityName ?? "";
-                        AccountType = existing.AccountType ?? "";
-                        CreditLimit = existing.CreditLimit?.ToString() ?? "";
+                        EntityName = existing.InstitutionName == "Account" ? string.Empty : existing.InstitutionName;
+                        AccountType = existing.AccountType ?? string.Empty;
+                        CreditLimit = existing.CreditLimit ?? string.Empty;
                     }
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 });
             }
-            catch (OperationCanceledException) { /* Silently abort */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
         // --- BASE CLASS OVERRIDES ---
 
         protected override bool CanSave()
-            => !HasErrors && (!string.IsNullOrWhiteSpace(AccountNumber) || !string.IsNullOrWhiteSpace(CardNumber));
+        {
+            bool hasTypedIdentifier = !string.IsNullOrWhiteSpace(AccountNumber) || !string.IsNullOrWhiteSpace(CardNumber);
+            bool hasStoredIdentifier = IsUpdateMode && (_hasExistingAccountNumber || _hasExistingCardNumber);
+            return hasTypedIdentifier || hasStoredIdentifier;
+        }
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
             int? entityId = null;
             if (!string.IsNullOrWhiteSpace(EntityName))
             {
-                // Dynamically resolve or create the parent Entity (Merchant/Institution) from the AutoCompleteBox string
                 entityId = await Orchestrator.GetOrCreateEntityAsync(EntityName.Trim(), ct);
             }
 
-            decimal? limit = decimal.TryParse(CreditLimit, out var parsed) ? parsed : null;
+            var limitCheck = InputValidator.ValidateDecimal(CreditLimit, "Credit Limit", isRequired: false, min: 0m, allowZero: true);
+            string? sanitizedCreditLimit = string.IsNullOrWhiteSpace(CreditLimit)
+                ? (IsUpdateMode ? string.Empty : null)
+                : limitCheck.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+            // Passing null for untouched AccountNumber/CardNumber preserves existing DB values in UpdateAccount
+            // and prevents UNIQUE(EntityId, AccountNumber) collisions on empty strings.
             var account = new Account
             {
                 Id = ExcludeId ?? 0,
-                // Ensure empty strings are saved as NULL in SQLite
-                AccountNumber = string.IsNullOrWhiteSpace(AccountNumber) ? string.Empty : AccountNumber.Trim(),
-                CardNumber = string.IsNullOrWhiteSpace(CardNumber) ? string.Empty : CardNumber.Trim(),
+                AccountNumber = string.IsNullOrWhiteSpace(AccountNumber) ? null! : AccountNumber.Trim(),
+                CardNumber = string.IsNullOrWhiteSpace(CardNumber) ? null! : CardNumber.Trim(),
                 EntityId = entityId,
-                Currency = Currency,
-                EntityName = EntityName,
-                AccountType = AccountType,
-                CreditLimit = limit?.ToString() ?? string.Empty
+                Currency = string.IsNullOrWhiteSpace(Currency) ? "INR" : Currency.Trim(),
+                EntityName = string.IsNullOrWhiteSpace(EntityName) ? null! : EntityName.Trim(),
+                AccountType = string.IsNullOrWhiteSpace(AccountType) ? null! : AccountType.Trim(),
+                CreditLimit = sanitizedCreditLimit!
             };
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage (masked).
             if (IsUpdateMode)
-            {
                 await Orchestrator.UpdateAccountAsync(account, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.Account, account.Id));
-            }
             else
-            {
                 await Orchestrator.GetOrCreateAccountAsync(account, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.Account));
-            }
         }
     }
 }

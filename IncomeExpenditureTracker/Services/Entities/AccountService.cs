@@ -313,6 +313,9 @@ public class AccountService : IAccountService, IDisposable
                             COALESCE(NULLIF(TRIM(a.EntityName), ''), NULLIF(TRIM(e.Name), ''), 'Account') AS InstitutionName,
                             NULLIF(TRIM(a.AccountType), '') AS AccountType,
                             a.Currency,
+                            a.CreditLimit,
+                            CASE WHEN NULLIF(TRIM(a.AccountNumber), '') IS NOT NULL THEN 1 ELSE 0 END AS HasAccountNumber,
+                            CASE WHEN NULLIF(TRIM(a.CardNumber), '') IS NOT NULL THEN 1 ELSE 0 END AS HasCardNumber,
                             CASE
                                 WHEN NULLIF(TRIM(a.CardNumber), '') IS NOT NULL THEN
                                     CASE

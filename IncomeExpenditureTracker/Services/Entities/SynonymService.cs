@@ -9,6 +9,7 @@ using System.Collections.Concurrent;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Database;
+using IncomeExpenditureTracker.Services.Helpers;
 using Microsoft.Extensions.Logging;
 
 namespace IncomeExpenditureTracker.Services.Entities;
@@ -235,6 +236,130 @@ public class SynonymService : ISynonymService, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to retrieve synonym snapshot for category '{Category}'.", normalizedCategory);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Fetches a single page of Synonyms filtered by search text, Category, and multi-select FieldTypes.
+    /// </summary>
+    public async Task<PagedResult<SynonymsHierarchyDto>> GetPagedSynonymsAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var req = (request ?? new TaxonomyPageRequest()).Normalize();
+
+        try
+        {
+            return await _database.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var conditions = new List<string>();
+                var parameters = new DynamicParameters();
+                parameters.Add("Limit", req.Limit);
+                parameters.Add("Offset", req.Offset);
+
+                if (!string.IsNullOrEmpty(req.SearchText))
+                {
+                    conditions.Add(@"(Synonym LIKE @Search ESCAPE '\'
+                    OR Category LIKE @Search ESCAPE '\'
+                    OR FieldType LIKE @Search ESCAPE '\')");
+                    parameters.Add("Search", SqlLikeHelper.ToContainsPattern(req.SearchText));
+                }
+
+                if (!string.IsNullOrEmpty(req.PrimaryFilter))
+                {
+                    conditions.Add("Category = @Category");
+                    parameters.Add("Category", req.PrimaryFilter);
+                }
+
+                if (req.SelectedFilters is { Count: > 0 })
+                {
+                    conditions.Add("FieldType IN @FieldTypes");
+                    parameters.Add("FieldTypes", req.SelectedFilters);
+                }
+
+                var whereClause = conditions.Count > 0
+                    ? "WHERE " + string.Join(" AND ", conditions)
+                    : string.Empty;
+
+                var pageSql = $@"
+                SELECT
+                    Id AS SynonymsId,
+                    Synonym AS SynonymName,
+                    FieldType,
+                    Category AS CategoryName,
+                    Priority
+                FROM Synonyms
+                {whereClause}
+                ORDER BY Category ASC, Priority DESC, Synonym COLLATE NOCASE ASC
+                LIMIT @Limit OFFSET @Offset;";
+
+                var items = (await conn.QueryAsync<SynonymsHierarchyDto>(
+                    new CommandDefinition(pageSql, parameters, cancellationToken: cancelToken))).ToList();
+
+                int totalCount;
+                if (req.Offset == 0 && items.Count < req.Limit)
+                {
+                    totalCount = items.Count;
+                }
+                else
+                {
+                    var countSql = $"SELECT COUNT(1) FROM Synonyms {whereClause};";
+                    totalCount = await conn.ExecuteScalarAsync<int>(
+                        new CommandDefinition(countSql, parameters, cancellationToken: cancelToken));
+                }
+
+                return new PagedResult<SynonymsHierarchyDto>
+                {
+                    Items = items,
+                    TotalCount = totalCount
+                };
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch paged synonyms (Offset={Offset}, Limit={Limit}).", req.Offset, req.Limit);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Returns distinct Categories and FieldTypes (optionally scoped to one Category)
+    /// so cascading Synonym filter dropdowns stay complete under pagination.
+    /// </summary>
+    public async Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)> GetSynonymFilterMetadataAsync(
+        string? category = null,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+
+            return await _database.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                const string catSql = @"
+            SELECT DISTINCT Category
+            FROM Synonyms
+            WHERE Category IS NOT NULL AND Category != ''
+            ORDER BY Category ASC;";
+
+                var categories = (await conn.QueryAsync<string>(
+                    new CommandDefinition(catSql, cancellationToken: cancelToken))).ToList();
+
+                var fieldSql = string.IsNullOrWhiteSpace(category)
+                    ? "SELECT DISTINCT FieldType FROM Synonyms WHERE FieldType IS NOT NULL AND FieldType != '' ORDER BY FieldType ASC;"
+                    : "SELECT DISTINCT FieldType FROM Synonyms WHERE Category = @Category AND FieldType IS NOT NULL AND FieldType != '' ORDER BY FieldType ASC;";
+
+                var fieldTypes = (await conn.QueryAsync<string>(
+                    new CommandDefinition(fieldSql, new { Category = category?.Trim() }, cancellationToken: cancelToken))).ToList();
+
+                return ((IReadOnlyList<string>)categories, (IReadOnlyList<string>)fieldTypes);
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch synonym filter metadata.");
             throw;
         }
     }

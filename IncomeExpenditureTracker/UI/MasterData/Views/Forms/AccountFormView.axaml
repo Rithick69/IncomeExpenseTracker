@@ -43,12 +43,12 @@
             <!-- Row 2: Identification -->
             <StackPanel Grid.Row="2" Grid.Column="0" Spacing="8">
                 <TextBlock Text="{DynamicResource Locale_Forms_Account_AccNum}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                <TextBox Text="{Binding AccountNumber, Mode=TwoWay}" IsEnabled="{Binding IsAccountNumberEnabled}" Watermark="{DynamicResource Locale_Forms_Account_AccNumWatermark}"/>
+                <TextBox Text="{Binding AccountNumber, Mode=TwoWay}" IsEnabled="{Binding IsAccountNumberEnabled}" Watermark="{Binding AccountNumberWatermark}"/>
             </StackPanel>
 
             <StackPanel Grid.Row="2" Grid.Column="1" Spacing="8">
                 <TextBlock Text="{DynamicResource Locale_Forms_Account_CardNum}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                <TextBox Text="{Binding CardNumber, Mode=TwoWay}" IsEnabled="{Binding IsCardNumberEnabled}" Watermark="{DynamicResource Locale_Forms_Account_CardNumWatermark}"/>
+                <TextBox Text="{Binding CardNumber, Mode=TwoWay}" IsEnabled="{Binding IsCardNumberEnabled}" Watermark="{Binding CardNumberWatermark}"/>
             </StackPanel>
 
             <!-- Row 3: Categorization -->

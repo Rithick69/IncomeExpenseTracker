@@ -13,6 +13,10 @@ public sealed record AccountDisplayDto
     public string? Currency { get; init; }
     public string MaskedNumber { get; init; } = string.Empty;
 
+    public string? CreditLimit { get; init; }
+    public bool HasAccountNumber { get; init; }
+    public bool HasCardNumber { get; init; }
+
     /// <summary>Formatted label: "HDFC (Savings) •••• 1234"</summary>
     public string DisplayName
     {

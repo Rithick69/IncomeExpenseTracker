@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using IncomeExpenditureTracker.Models;
 using Microsoft.Extensions.Logging;
 using IncomeExpenditureTracker.Services.Messaging;
+using IncomeExpenditureTracker.Services.Helpers;
 using IncomeExpenditureTracker.Services.Database;
 
 namespace IncomeExpenditureTracker.Services.Entities;
@@ -230,6 +231,70 @@ public class ImportBatchService : IImportBatchService, IDisposable
         {
             _logger.LogError(ex, "Failed to retrieve import batch records.");
 
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Fetches a single page of ImportBatches ordered newest-first, with optional search on FileName or Source.
+    /// </summary>
+    public async Task<PagedResult<ImportBatch>> GetPagedImportBatchesAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var req = (request ?? new TaxonomyPageRequest()).Normalize();
+
+        try
+        {
+            return await _database.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var conditions = new List<string>();
+                var parameters = new DynamicParameters();
+                parameters.Add("Limit", req.Limit);
+                parameters.Add("Offset", req.Offset);
+
+                if (!string.IsNullOrEmpty(req.SearchText))
+                {
+                    conditions.Add("(FileName LIKE @Search ESCAPE '\\' OR Source LIKE @Search ESCAPE '\\')");
+                    parameters.Add("Search", SqlLikeHelper.ToContainsPattern(req.SearchText));
+                }
+
+                var whereClause = conditions.Count > 0
+                    ? "WHERE " + string.Join(" AND ", conditions)
+                    : string.Empty;
+
+                var pageSql = $@"
+                SELECT Id, FileName, Source, ImportDate, AccountId
+                FROM ImportBatches
+                {whereClause}
+                ORDER BY ImportDate DESC, Id DESC
+                LIMIT @Limit OFFSET @Offset;";
+
+                var items = (await conn.QueryAsync<ImportBatch>(
+                    new CommandDefinition(pageSql, parameters, cancellationToken: cancelToken))).ToList();
+
+                int totalCount;
+                if (req.Offset == 0 && items.Count < req.Limit)
+                {
+                    totalCount = items.Count;
+                }
+                else
+                {
+                    var countSql = $"SELECT COUNT(1) FROM ImportBatches {whereClause};";
+                    totalCount = await conn.ExecuteScalarAsync<int>(
+                        new CommandDefinition(countSql, parameters, cancellationToken: cancelToken));
+                }
+
+                return new PagedResult<ImportBatch>
+                {
+                    Items = items,
+                    TotalCount = totalCount
+                };
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch paged import batches (Offset={Offset}, Limit={Limit}).", req.Offset, req.Limit);
             throw;
         }
     }

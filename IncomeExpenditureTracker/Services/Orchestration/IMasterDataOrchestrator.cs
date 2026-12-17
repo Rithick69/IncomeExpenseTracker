@@ -87,6 +87,8 @@ public interface IMasterDataOrchestrator
 
     Task<List<ImportBatch>> GetAllImportBatchesAsync(CancellationToken ct = default);
 
+    Task<PagedResult<ImportBatch>> GetPagedImportBatchesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+
     #endregion
 
     // =========================================================================
@@ -156,6 +158,9 @@ public interface IMasterDataOrchestrator
     Task DeleteTagRuleAsync(int ruleId, CancellationToken ct = default);
     Task DeleteTagRulesByKeywordsAsync(IEnumerable<string> keywords, int tagId, CancellationToken ct = default);
 
+    Task<PagedResult<TagRuleHierarchyDto>> GetPagedTagRulesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> GetDistinctRuleTagNamesAsync(CancellationToken ct = default);
+
     #endregion
 
     // =========================================================================
@@ -215,6 +220,9 @@ public interface IMasterDataOrchestrator
     Task UpdateSynonymAsync(Synonyms synonym, CancellationToken ct = default);
     Task DeleteSynonymAsync(int id, CancellationToken ct = default);
 
+    Task<PagedResult<SynonymsHierarchyDto>> GetPagedSynonymsAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+    Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)> GetSynonymFilterMetadataAsync(string? category = null, CancellationToken ct = default);
+
     #endregion
 
     // =========================================================================
@@ -239,5 +247,8 @@ public interface IMasterDataOrchestrator
     Task DeletePayeeAsync(int payeeId, CancellationToken ct = default);
     Task AddPayeeMappingAsync(string cleanedDescription, int payeeId, CancellationToken ct = default);
     Task MergePayeesAsync(int targetPayeeId, List<int> sourcePayeeIds, CancellationToken ct = default);
+
+    Task<PagedResult<Payee>> GetPagedPayeesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+
     #endregion
 }
