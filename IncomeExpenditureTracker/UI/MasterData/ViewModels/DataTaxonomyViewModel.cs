@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -6,6 +7,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
@@ -14,21 +17,120 @@ using IncomeExpenditureTracker.UI.Shared;
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     /// <summary>
-    /// Centralized state manager for the Data Management hub.
-    /// Manages Categories, Tags, Payees, Accounts, Rules, Synonyms, and Import Batches.
-    /// Registered as Transient.
+    /// Identifies each of the 10 Master Data & Taxonomy workspace tabs.
+    /// Used for lazy loading, dirty-tab tracking, and per-tab cancellation ownership.
+    /// </summary>
+    public enum TaxonomyTab
+    {
+        Payees = 0,
+        Tags = 1,
+        Categories = 2,
+        SubCategories = 3,
+        Accounts = 4,
+        Entities = 5,
+        TagRules = 6,
+        Synonyms = 7,
+        ImportBatches = 8,
+        UserSettings = 9
+    }
+
+    /// <summary>
+    /// Architectural highlights:
+    /// 1. Lazy Tab Loading: Only loads the active tab on startup (1 query instead of 10).
+    ///    Other tabs load on first visit or when marked dirty by a domain broker event.
+    /// 2. Two-Tier Scaling:
+    ///    • Tier 1 (Small tables: Categories, SubCategories, Tags, Accounts, Entities, Settings)
+    ///      use plain List&lt;T&gt; backing stores + debounced in-memory filtering + RangeObservableCollection.
+    ///    • Tier 2 (Unbounded tables: Payees, TagRules, Synonyms, ImportBatches)
+    ///      use SQLite LIMIT/OFFSET pagination via MasterDataOrchestrator + debounced server-side search.
+    /// 3. Per-Tab Latest-Request Concurrency: Overlapping refreshes cancel older tokens and discard
+    ///    stale responses using atomic version counters.
+    /// 4. Idempotent Mutations & Loading Model: Uses ShowLoadingOverlayMessage/HideLoadingOverlayMessage
+    ///    for blocking mutations (Delete/Revert) with a strict re-entrancy lock, plus a non-blocking
+    ///    IsLoading progress bar for fast tab/page switches.
     /// </summary>
     public partial class DataTaxonomyViewModel : ViewModelBase
     {
+        // =========================================================================
+        // 1. DEPENDENCIES, LIFECYCLE & CONCURRENCY STATE
+        // =========================================================================
+
         private readonly IMasterDataOrchestrator _orchestrator;
         private readonly ITransactionReviewOrchestrator _transactionOrchestrator;
         private readonly IApplicationBroker _broker;
-        private readonly CancellationTokenSource _cts = new();
+        private readonly ILogger<DataTaxonomyViewModel> _logger;
+
+        // Master cancellation token for the entire view lifecycle (cancelled in Dispose).
+        private readonly CancellationTokenSource _viewCts = new();
+        private readonly CancellationToken _viewToken;
+
+        // Per-tab concurrency control: each tab owns its own CTS and monotonically increasing request ID
+        // so switching tabs or typing rapidly never lets an older DB response overwrite a newer one.
+        private readonly ConcurrentDictionary<TaxonomyTab, CancellationTokenSource> _tabCts = new();
+        private readonly ConcurrentDictionary<TaxonomyTab, long> _tabRequestVersions = new();
+
+        // Lazy-loading & staleness tracking:
+        // _loadedTabs tracks tabs hydrated at least once; _dirtyTabs tracks tabs invalidated by mutations.
+        private readonly HashSet<TaxonomyTab> _loadedTabs = new();
+        private readonly HashSet<TaxonomyTab> _dirtyTabs = new();
+
+        // Separate debounce dispatchers:
+        // 150ms for instant in-memory Tier-1 searches; 300ms for SQLite Tier-2 paginated queries.
+        private readonly DebounceDispatcher _inMemorySearchDebounce = new(150);
+        private readonly DebounceDispatcher _serverSearchDebounce = new(300);
+
+        private bool _isInitialized;
+        private bool _isDisposed;
+        private bool _isOverlayActive;
+        private bool _suppressFilterCallbacks;
+
+        // Tracks active background tab fetches so the top progress bar stays visible until all finish.
+        private int _activeLoadCount;
+
+        // Idempotency lock: prevents double-clicking Delete/Revert from opening duplicate dialogs or DB calls.
+        private bool _isMutating;
+
+        [ObservableProperty] private bool _isLoading;
+
+        // =========================================================================
+        // 2. ACTIVE TAB NAVIGATION & MENU SEARCH
+        // =========================================================================
 
         [ObservableProperty]
-        private bool _isLoading;
+        [NotifyPropertyChangedFor(nameof(IsPayeesSelected))]
+        [NotifyPropertyChangedFor(nameof(IsTagsSelected))]
+        [NotifyPropertyChangedFor(nameof(IsCategoriesSelected))]
+        [NotifyPropertyChangedFor(nameof(IsSubCategoriesSelected))]
+        [NotifyPropertyChangedFor(nameof(IsAccountsSelected))]
+        [NotifyPropertyChangedFor(nameof(IsEntitiesSelected))]
+        [NotifyPropertyChangedFor(nameof(IsTagRulesSelected))]
+        [NotifyPropertyChangedFor(nameof(IsSynonymsSelected))]
+        [NotifyPropertyChangedFor(nameof(IsImportBatchesSelected))]
+        [NotifyPropertyChangedFor(nameof(IsUserSettingsSelected))]
+        private TaxonomyTab _selectedTab = TaxonomyTab.Payees;
 
-        #region Search & Menu Filter State
+        public bool IsPayeesSelected => SelectedTab == TaxonomyTab.Payees;
+        public bool IsTagsSelected => SelectedTab == TaxonomyTab.Tags;
+        public bool IsCategoriesSelected => SelectedTab == TaxonomyTab.Categories;
+        public bool IsSubCategoriesSelected => SelectedTab == TaxonomyTab.SubCategories;
+        public bool IsAccountsSelected => SelectedTab == TaxonomyTab.Accounts;
+        public bool IsEntitiesSelected => SelectedTab == TaxonomyTab.Entities;
+        public bool IsTagRulesSelected => SelectedTab == TaxonomyTab.TagRules;
+        public bool IsSynonymsSelected => SelectedTab == TaxonomyTab.Synonyms;
+        public bool IsImportBatchesSelected => SelectedTab == TaxonomyTab.ImportBatches;
+        public bool IsUserSettingsSelected => SelectedTab == TaxonomyTab.UserSettings;
+
+        partial void OnSelectedTabChanged(TaxonomyTab value)
+        {
+            if (!_isInitialized || _isDisposed) return;
+            _ = EnsureTabLoadedAsync(value);
+        }
+
+        [RelayCommand]
+        public void SelectTab(TaxonomyTab tab)
+        {
+            SelectedTab = tab;
+        }
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(HasMenuSearchText))]
@@ -47,563 +149,954 @@ namespace IncomeExpenditureTracker.UI.MasterData
         [ObservableProperty] private bool _isImportBatchesTabVisible = true;
         [ObservableProperty] private bool _isUserSettingsTabVisible = true;
 
-        partial void OnMenuSearchTextChanged(string value)
-        {
-            ApplyMenuFilter(value);
-        }
+        // Section header visibility hides empty groups when filtering the left navigation panel.
+        public bool IsTaxonomyGroupVisible => IsPayeesTabVisible || IsTagsTabVisible || IsCategoriesTabVisible || IsSubCategoriesTabVisible;
+        public bool IsAccountsGroupVisible => IsAccountsTabVisible || IsEntitiesTabVisible;
+        public bool IsAutomationGroupVisible => IsTagRulesTabVisible || IsSynonymsTabVisible;
+        public bool IsSystemGroupVisible => IsImportBatchesTabVisible || IsUserSettingsTabVisible;
+
+        partial void OnMenuSearchTextChanged(string value) => ApplyMenuFilter(value);
 
         [RelayCommand]
-        public void ClearMenuSearch()
-        {
-            MenuSearchText = string.Empty;
-        }
+        public void ClearMenuSearch() => MenuSearchText = string.Empty;
 
         private void ApplyMenuFilter(string query)
         {
             if (string.IsNullOrWhiteSpace(query))
             {
-                IsPayeesTabVisible = true;
-                IsTagsTabVisible = true;
-                IsCategoriesTabVisible = true;
-                IsSubCategoriesTabVisible = true;
-                IsAccountsTabVisible = true;
-                IsEntitiesTabVisible = true;
-                IsTagRulesTabVisible = true;
-                IsSynonymsTabVisible = true;
-                IsImportBatchesTabVisible = true;
-                IsUserSettingsTabVisible = true;
-                return;
+                IsPayeesTabVisible = IsTagsTabVisible = IsCategoriesTabVisible = IsSubCategoriesTabVisible =
+                IsAccountsTabVisible = IsEntitiesTabVisible = IsTagRulesTabVisible = IsSynonymsTabVisible =
+                IsImportBatchesTabVisible = IsUserSettingsTabVisible = true;
+            }
+            else
+            {
+                var q = query.Trim().ToLowerInvariant();
+                IsPayeesTabVisible = "payees".Contains(q);
+                IsTagsTabVisible = "tags".Contains(q);
+                IsCategoriesTabVisible = "categories".Contains(q);
+                IsSubCategoriesTabVisible = "subcategories".Contains(q) || "sub-categories".Contains(q);
+                IsAccountsTabVisible = "accounts".Contains(q);
+                IsEntitiesTabVisible = "entities".Contains(q) || "merchants".Contains(q) || "institutions".Contains(q);
+                IsTagRulesTabVisible = "tag rules".Contains(q) || "rules".Contains(q);
+                IsSynonymsTabVisible = "synonyms".Contains(q) || "headers".Contains(q);
+                IsImportBatchesTabVisible = "audit logs".Contains(q) || "batches".Contains(q) || "imports".Contains(q) || "import logs".Contains(q);
+                IsUserSettingsTabVisible = "settings".Contains(q) || "preferences".Contains(q);
             }
 
-            var q = query.Trim().ToLowerInvariant();
-            IsPayeesTabVisible = "payees".Contains(q);
-            IsTagsTabVisible = "tags".Contains(q);
-            IsCategoriesTabVisible = "categories".Contains(q);
-            IsSubCategoriesTabVisible = "subcategories".Contains(q) || "sub-categories".Contains(q);
-            IsAccountsTabVisible = "accounts".Contains(q);
-            IsEntitiesTabVisible = "entities".Contains(q) || "merchants".Contains(q) || "institutions".Contains(q);
-            IsTagRulesTabVisible = "tag rules".Contains(q) || "rules".Contains(q);
-            IsSynonymsTabVisible = "synonyms".Contains(q) || "headers".Contains(q);
-            IsImportBatchesTabVisible = "audit logs".Contains(q) || "batches".Contains(q) || "imports".Contains(q);
-            IsUserSettingsTabVisible = "settings".Contains(q) || "preferences".Contains(q);
+            OnPropertyChanged(nameof(IsTaxonomyGroupVisible));
+            OnPropertyChanged(nameof(IsAccountsGroupVisible));
+            OnPropertyChanged(nameof(IsAutomationGroupVisible));
+            OnPropertyChanged(nameof(IsSystemGroupVisible));
         }
 
-        #endregion
+        // =========================================================================
+        // 3. TIER-2 PAGINATION STATE (Payees, TagRules, Synonyms, ImportBatches)
+        // =========================================================================
 
-        #region Entity Search & Filter State (Zero DB Call In-Memory Filtering)
+        public PaginationState PayeesPagination { get; }
+        public PaginationState TagRulesPagination { get; }
+        public PaginationState SynonymsPagination { get; }
+        public PaginationState ImportBatchesPagination { get; }
+        public PaginationState TagsPagination { get; }
 
-        // --- PAYEES ---
-        [ObservableProperty] private string? _selectedPayeeFilter;
+        // =========================================================================
+        // 4. FILTER & SEARCH STATE (Debounced)
+        // =========================================================================
+
+        // --- PAYEES (Tier 2: Server-Side) ---
+        [ObservableProperty] private string? _selectedPayeeFilter = "All";
         public ObservableCollection<string> PayeeFilterOptions { get; } = new() { "All", "With Mappings", "Unmapped" };
-        partial void OnSelectedPayeeFilterChanged(string? value) => FilterPayees();
+        partial void OnSelectedPayeeFilterChanged(string? value)
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            PayeesPagination.ResetToFirstPage();
+            _ = LoadPayeesPageAsync();
+        }
 
-        // --- TAGS ---
-        [ObservableProperty] private string? _selectedTagFilter;
+        // --- TAGS (Tier 1: In-Memory) ---
+        [ObservableProperty] private string? _selectedTagFilter = "All";
         public ObservableCollection<string> TagFilterOptions { get; } = new() { "All", "Categorized", "Uncategorized (Misc)" };
-        partial void OnSelectedTagFilterChanged(string? value) => FilterTags();
+        partial void OnSelectedTagFilterChanged(string? value)
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            TagsPagination.ResetToFirstPage();
+            _ = LoadTagsPageAsync(refreshMetadata: false);
+        }
 
-        // --- ACCOUNTS ---
-        [ObservableProperty] private string? _selectedAccountFilter;
+        public RangeObservableCollection<SelectableFilter> AvailableTagCategories { get; } = new();
+        public RangeObservableCollection<SelectableFilter> AvailableTagSubCategories { get; } = new();
+
+        // --- SUBCATEGORIES (Tier 1: In-Memory) ---
+        public RangeObservableCollection<SelectableFilter> AvailableSubCatgCategory { get; } = new();
+
+        // --- ACCOUNTS (Tier 1: In-Memory, Masked AccountDisplayDto) ---
+        [ObservableProperty] private string? _selectedAccountFilter = "All";
         public ObservableCollection<string> AccountFilterOptions { get; } = new() { "All", "Bank Accounts (Cash/Checking)", "Credit Lines (Cards/Loans)" };
-        partial void OnSelectedAccountFilterChanged(string? value) => FilterAccounts();
+        partial void OnSelectedAccountFilterChanged(string? value) { if (!_suppressFilterCallbacks) FilterAccounts(); }
 
-        // --- TAG RULES ---
-        [ObservableProperty] private string? _selectedTagRuleFilter;
+        [ObservableProperty] private string? _selectedAccountEntityFilter = "All";
+        public RangeObservableCollection<string> AvailableAccountEntities { get; } = new();
+        partial void OnSelectedAccountEntityFilterChanged(string? value) { if (!_suppressFilterCallbacks) FilterAccounts(); }
+
+        // --- TAG RULES (Tier 2: Server-Side) ---
+        [ObservableProperty] private string? _selectedTagRuleFilter = "All";
         public ObservableCollection<string> TagRuleFilterOptions { get; } = new() { "All", "High Priority", "Standard Priority" };
-        partial void OnSelectedTagRuleFilterChanged(string? value) => FilterTagRules();
+        partial void OnSelectedTagRuleFilterChanged(string? value)
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            TagRulesPagination.ResetToFirstPage();
+            _ = LoadTagRulesPageAsync(refreshMetadata: false);
+        }
 
-        // // --- SYNONYMS ---
-        // [ObservableProperty] private string? _selectedSynonymFilter;
-        // public ObservableCollection<string> SynonymFilterOptions { get; } = new() { "All", "Mapped to Category", "Unmapped" };
-        // partial void OnSelectedSynonymFilterChanged(string? value) => FilterSynonyms();
+        public RangeObservableCollection<SelectableFilter> AvailableTagRuleTags { get; } = new();
 
-        // --- TAG FILTERS (Category -> SubCategory) ---
-        [ObservableProperty] private string? _selectedTagCategoryFilter;
-        [ObservableProperty] private string? _selectedTagSubCategoryFilter;
+        // --- SYNONYMS (Tier 2: Server-Side) ---
+        [ObservableProperty] private string? _selectedSynonymCategoryFilter = "All";
+        public RangeObservableCollection<string> AvailableSynonymCategory { get; } = new();
+        public RangeObservableCollection<SelectableFilter> AvailableSynonymField { get; } = new();
 
-        public ObservableCollection<SelectableFilter> AvailableTagCategories { get; } = new();
-        public ObservableCollection<SelectableFilter> AvailableTagSubCategories { get; } = new();
+        partial void OnSelectedSynonymCategoryFilterChanged(string? value)
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            SynonymsPagination.ResetToFirstPage();
+            _ = LoadSynonymsPageAsync(refreshMetadata: true);
+        }
 
-        partial void OnSelectedTagCategoryFilterChanged(string? value) => FilterTags();
-        partial void OnSelectedTagSubCategoryFilterChanged(string? value) => FilterTags();
-
-        // --- ACCOUNT FILTERS (Entity -> Account) ---
-        [ObservableProperty] private string? _selectedAccountEntityFilter;
-
-        public ObservableCollection<string> AvailableAccountEntities { get; } = new();
-
-        partial void OnSelectedAccountEntityFilterChanged(string? value) => FilterAccounts();
-
-        // --- TAG RULE FILTERS (Tag -> Rule) ---
-        [ObservableProperty] private string? _selectedTagRuleTagFilter;
-
-        public ObservableCollection<SelectableFilter> AvailableTagRuleTags { get; } = new();
-        partial void OnSelectedTagRuleTagFilterChanged(string? value) => FilterTagRules();
-
-        // --- SYNONYM FILTERS(CategoryType -> Synonym)
-        [ObservableProperty] private string? _selectedSynonymCategoryFilter;
-        [ObservableProperty] private string? _selectedSynonymFieldFilter;
-
-        public ObservableCollection<string> AvailableSynonymCategory { get; } = new();
-        public ObservableCollection<SelectableFilter> AvailableSynonymField { get; } = new();
-        partial void OnSelectedSynonymFieldFilterChanged(string? value) => FilterSynonyms();
-
-        // --- SUBCATEGORY FILTERS(Category -> SubCategory)
-        [ObservableProperty] private string? _selectedSubCategoryCategoryFilter;
-
-        public ObservableCollection<SelectableFilter> AvailableSubCatgCategory { get; } = new();
-
-        partial void OnSelectedSubCategoryCategoryFilterChanged(string? value) => FilterSubCategories();
-
-
-        // --- SEARCH PROPERTIES ---
+        // --- SEARCH INPUTS (Debounced to prevent UI/SQLite churn on every keystroke) ---
+        [ObservableProperty] private string _payeeSearchText = string.Empty;
+        [ObservableProperty] private string _tagSearchText = string.Empty;
         [ObservableProperty] private string _categorySearchText = string.Empty;
         [ObservableProperty] private string _subCategorySearchText = string.Empty;
         [ObservableProperty] private string _accountSearchText = string.Empty;
         [ObservableProperty] private string _entitySearchText = string.Empty;
         [ObservableProperty] private string _tagRuleSearchText = string.Empty;
         [ObservableProperty] private string _synonymSearchText = string.Empty;
-        [ObservableProperty] private string _userSettingSearchText = string.Empty;
-        [ObservableProperty] private string _payeeSearchText = string.Empty;
-        [ObservableProperty] private string _tagSearchText = string.Empty;
         [ObservableProperty] private string _importBatchSearchText = string.Empty;
+        [ObservableProperty] private string _userSettingSearchText = string.Empty;
 
-        partial void OnCategorySearchTextChanged(string value) => FilterCategories();
-        partial void OnSubCategorySearchTextChanged(string value) => FilterSubCategories();
-        partial void OnAccountSearchTextChanged(string value) => FilterAccounts();
-        partial void OnEntitySearchTextChanged(string value) => FilterEntities();
-        partial void OnTagRuleSearchTextChanged(string value) => FilterTagRules();
-        partial void OnSynonymSearchTextChanged(string value) => FilterSynonyms();
-        partial void OnUserSettingSearchTextChanged(string value) => FilterUserSettings();
-        partial void OnPayeeSearchTextChanged(string value) => FilterPayees();
-        partial void OnTagSearchTextChanged(string value) => FilterTags();
-        partial void OnImportBatchSearchTextChanged(string value) => FilterImportBatches();
+        // Tier-2 searches debounce for 300ms before querying SQLite
+        partial void OnPayeeSearchTextChanged(string value)
+        {
+            if (!_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ => { PayeesPagination.ResetToFirstPage(); return LoadPayeesPageAsync(); }, LogBackgroundError);
+        }
 
-        // --- FILTERED COLLECTIONS ---
-        public ObservableCollection<Category> FilteredCategories { get; } = new();
-        public ObservableCollection<SubCategoryHierarchyDto> FilteredSubCategories { get; } = new();
-        public ObservableCollection<Account> FilteredAccounts { get; } = new();
-        public ObservableCollection<Entity> FilteredEntities { get; } = new();
-        public ObservableCollection<TagRuleHierarchyDto> FilteredTagRules { get; } = new();
-        public ObservableCollection<SynonymsHierarchyDto> FilteredSynonyms { get; } = new();
-        public ObservableCollection<UserSetting> FilteredUserSettings { get; } = new();
-        public ObservableCollection<TagHierarchyDto> FilteredTags { get; } = new();
-        public ObservableCollection<Payee> FilteredPayees { get; } = new();
-        public ObservableCollection<ImportBatch> FilteredImportBatches { get; } = new();
+        partial void OnTagRuleSearchTextChanged(string value)
+        {
+            if (!_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ => { TagRulesPagination.ResetToFirstPage(); return LoadTagRulesPageAsync(refreshMetadata: false); }, LogBackgroundError);
+        }
 
-        #endregion
+        partial void OnSynonymSearchTextChanged(string value)
+        {
+            if (!_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ => { SynonymsPagination.ResetToFirstPage(); return LoadSynonymsPageAsync(refreshMetadata: false); }, LogBackgroundError);
+        }
 
-        #region Backing Master Collections
+        partial void OnImportBatchSearchTextChanged(string value)
+        {
+            if (!_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ => { ImportBatchesPagination.ResetToFirstPage(); return LoadImportBatchesPageAsync(); }, LogBackgroundError);
+        }
 
-        public ObservableCollection<Category> Categories { get; } = new();
-        public ObservableCollection<SubCategoryHierarchyDto> SubCategories { get; } = new();
-        public ObservableCollection<TagHierarchyDto> Tags { get; } = new();
-        public ObservableCollection<Payee> Payees { get; } = new();
-        public ObservableCollection<Account> Accounts { get; } = new();
-        public ObservableCollection<Entity> Entities { get; } = new();
-        public ObservableCollection<TagRuleHierarchyDto> TagRules { get; } = new();
-        public ObservableCollection<SynonymsHierarchyDto> Synonyms { get; } = new();
-        public ObservableCollection<UserSetting> UserSettings { get; } = new();
-        public ObservableCollection<ImportBatch> ImportBatches { get; } = new();
+        // Tier-1 searches debounce for 150ms before running in-memory projection
+        partial void OnTagSearchTextChanged(string value)
+        {
+            if (!_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ =>
+            {
+                TagsPagination.ResetToFirstPage();
+                return LoadTagsPageAsync(refreshMetadata: false);
+            }, LogBackgroundError);
+        }
+        partial void OnCategorySearchTextChanged(string value) => _inMemorySearchDebounce.Debounce(FilterCategories);
+        partial void OnSubCategorySearchTextChanged(string value) => _inMemorySearchDebounce.Debounce(FilterSubCategories);
+        partial void OnAccountSearchTextChanged(string value) => _inMemorySearchDebounce.Debounce(FilterAccounts);
+        partial void OnEntitySearchTextChanged(string value) => _inMemorySearchDebounce.Debounce(FilterEntities);
+        partial void OnUserSettingSearchTextChanged(string value) => _inMemorySearchDebounce.Debounce(FilterUserSettings);
 
-        #endregion
+        // =========================================================================
+        // 5. BACKING STORES (Plain List<T>) & UI COLLECTIONS (RangeObservableCollection)
+        // =========================================================================
 
-        public DataTaxonomyViewModel(IMasterDataOrchestrator orchestrator, ITransactionReviewOrchestrator transactionReviewOrchestrator, IApplicationBroker broker) : base(broker)
+        // Tier-1 backing stores: plain List<T> avoids useless CollectionChanged overhead on un-bound lists.
+        private List<Category> _categories = new();
+        private List<SubCategoryHierarchyDto> _subCategories = new();
+        private List<TagHierarchyDto> _tags = new();
+        private List<AccountDisplayDto> _accounts = new();
+        private List<Entity> _entities = new();
+        private List<UserSetting> _userSettings = new();
+
+        // UI-bound grid collections: RangeObservableCollection emits a single Reset instead of N Add events.
+        public RangeObservableCollection<Payee> FilteredPayees { get; } = new();
+        public RangeObservableCollection<TagHierarchyDto> FilteredTags { get; } = new();
+        public RangeObservableCollection<Category> FilteredCategories { get; } = new();
+        public RangeObservableCollection<SubCategoryHierarchyDto> FilteredSubCategories { get; } = new();
+        public RangeObservableCollection<AccountDisplayDto> FilteredAccounts { get; } = new();
+        public RangeObservableCollection<Entity> FilteredEntities { get; } = new();
+        public RangeObservableCollection<TagRuleHierarchyDto> FilteredTagRules { get; } = new();
+        public RangeObservableCollection<SynonymsHierarchyDto> FilteredSynonyms { get; } = new();
+        public RangeObservableCollection<ImportBatch> FilteredImportBatches { get; } = new();
+        public RangeObservableCollection<UserSetting> FilteredUserSettings { get; } = new();
+
+        // Live record count badges for Tier-1 headers (Tier-2 uses PaginationState.PageInfo)
+        [ObservableProperty] private string _tagsCountText = "0 records";
+        [ObservableProperty] private string _categoriesCountText = "0 records";
+        [ObservableProperty] private string _subCategoriesCountText = "0 records";
+        [ObservableProperty] private string _accountsCountText = "0 records";
+        [ObservableProperty] private string _entitiesCountText = "0 records";
+        [ObservableProperty] private string _userSettingsCountText = "0 records";
+
+        // =========================================================================
+        // 6. CONSTRUCTOR & INITIALIZATION
+        // =========================================================================
+
+        public DataTaxonomyViewModel(
+            IMasterDataOrchestrator orchestrator,
+            ITransactionReviewOrchestrator transactionReviewOrchestrator,
+            IApplicationBroker broker,
+            ILogger<DataTaxonomyViewModel>? logger = null)
+            : base(broker)
         {
             _orchestrator = orchestrator ?? throw new ArgumentNullException(nameof(orchestrator));
             _transactionOrchestrator = transactionReviewOrchestrator ?? throw new ArgumentNullException(nameof(transactionReviewOrchestrator));
             _broker = broker ?? throw new ArgumentNullException(nameof(broker));
+            _logger = logger ?? NullLogger<DataTaxonomyViewModel>.Instance;
+            _viewToken = _viewCts.Token;
 
+            PayeesPagination = new PaginationState(() => { if (_isInitialized) _ = LoadPayeesPageAsync(); });
+            TagRulesPagination = new PaginationState(() => { if (_isInitialized) _ = LoadTagRulesPageAsync(refreshMetadata: false); });
+            SynonymsPagination = new PaginationState(() => { if (_isInitialized) _ = LoadSynonymsPageAsync(refreshMetadata: false); });
+            ImportBatchesPagination = new PaginationState(() => { if (_isInitialized) _ = LoadImportBatchesPageAsync(); });
+            TagsPagination = new PaginationState(() => { if (_isInitialized) _ = LoadTagsPageAsync(refreshMetadata: false); });
+
+            // Subscribe to domain mutations so only impacted tabs are marked dirty and refreshed if active.
             _broker.Register<EntitySavedMessage>(this, OnEntityChanged);
             _broker.Register<EntityUpdatedMessage>(this, OnEntityChanged);
             _broker.Register<EntityDeletedMessage>(this, OnEntityChanged);
         }
 
+        /// <summary>
+        /// Lazy Startup: Hydrates ONLY the currently selected tab under a loading overlay
+        /// instead of blasting SQLite with 10 simultaneous table scans.
+        /// </summary>
         [RelayCommand]
         public async Task InitializeAsync()
         {
-            IsLoading = true;
+            if (_isDisposed) return;
+
+            _isInitialized = true;
+            ShowOverlay("Loading taxonomy workspace...");
             try
             {
-                await Task.WhenAll(
-                    LoadCategoriesAsync(isSilent: true),
-                    LoadTagsAsync(isSilent: true),
-                    LoadPayeesAsync(isSilent: true),
-                    LoadAccountsAsync(isSilent: true),
-                    LoadSubCategoriesAsync(isSilent: true),
-                    LoadUserSettingsAsync(isSilent: true),
-                    LoadEntitiesAsync(isSilent: true),
-                    LoadSynonymsAsync(isSilent: true),
-                    LoadTagRulesAsync(isSilent: true),
-                    LoadImportBatchesAsync(isSilent: true)
-                );
+                await LoadTabCoreAsync(SelectedTab, refreshMetadata: true);
             }
             finally
             {
-                IsLoading = false;
+                HideOverlay();
             }
         }
 
-        #region Data Loaders (With Silent Refresh Support & Hierarchy DTOs)
-
-        private async Task LoadCategoriesAsync(bool isSilent = false)
+        /// <summary>Manual refresh button for the currently active tab.</summary>
+        [RelayCommand]
+        public async Task RefreshActiveTabAsync()
         {
-            if (!isSilent) IsLoading = true;
+            if (_isDisposed) return;
+            await LoadTabCoreAsync(SelectedTab, refreshMetadata: true);
+        }
+
+        // =========================================================================
+        // 7. PER-TAB LAZY LOADING & CONCURRENCY ENGINE
+        // =========================================================================
+
+        private async Task EnsureTabLoadedAsync(TaxonomyTab tab)
+        {
+            if (_isDisposed) return;
+
+            // Load only if never fetched before OR marked dirty by an earlier broker event.
+            bool needsLoad = !_loadedTabs.Contains(tab) || _dirtyTabs.Contains(tab);
+            if (!needsLoad) return;
+
+            await LoadTabCoreAsync(tab, refreshMetadata: true);
+        }
+
+        private Task LoadTabCoreAsync(TaxonomyTab tab, bool refreshMetadata) => tab switch
+        {
+            TaxonomyTab.Payees => LoadPayeesPageAsync(),
+            TaxonomyTab.Tags => LoadTagsPageAsync(refreshMetadata),
+            TaxonomyTab.Categories => LoadCategoriesAsync(),
+            TaxonomyTab.SubCategories => LoadSubCategoriesAsync(),
+            TaxonomyTab.Accounts => LoadAccountsAsync(),
+            TaxonomyTab.Entities => LoadEntitiesAsync(),
+            TaxonomyTab.TagRules => LoadTagRulesPageAsync(refreshMetadata),
+            TaxonomyTab.Synonyms => LoadSynonymsPageAsync(refreshMetadata),
+            TaxonomyTab.ImportBatches => LoadImportBatchesPageAsync(),
+            TaxonomyTab.UserSettings => LoadUserSettingsAsync(),
+            _ => Task.CompletedTask
+        };
+
+        /// <summary>
+        /// Starts a latest-request-owned fetch for a specific tab.
+        /// Cancels any previous in-flight request for the SAME tab without disturbing other tabs.
+        /// </summary>
+        private (CancellationTokenSource Cts, CancellationToken Token, long Version) BeginTabRequest(TaxonomyTab tab)
+        {
+            long version = _tabRequestVersions.AddOrUpdate(tab, 1, (_, v) => v + 1);
+            var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_viewToken);
+            var token = linkedCts.Token; // Capture value-type token before linkedCts can ever be disposed
+
+            _tabCts.AddOrUpdate(tab, linkedCts, (_, oldCts) =>
+            {
+                try { oldCts.Cancel(); } catch (ObjectDisposedException) { }
+                return linkedCts;
+            });
+
+            if (Interlocked.Increment(ref _activeLoadCount) == 1)
+                RunOnUIThread(() => { if (!_isDisposed) IsLoading = true; });
+
+            return (linkedCts, token, version);
+        }
+
+        private bool IsLatestTabRequest(TaxonomyTab tab, long version, CancellationToken ct) =>
+            !_isDisposed &&
+            !ct.IsCancellationRequested &&
+            _tabRequestVersions.TryGetValue(tab, out var latest) &&
+            latest == version;
+
+        private void EndTabRequest(TaxonomyTab tab, CancellationTokenSource cts)
+        {
+            if (_tabCts.TryGetValue(tab, out var current) && ReferenceEquals(current, cts))
+                _tabCts.TryRemove(tab, out _);
+
+            cts.Dispose();
+
+            if (Interlocked.Decrement(ref _activeLoadCount) <= 0)
+            {
+                Interlocked.Exchange(ref _activeLoadCount, 0);
+                RunOnUIThread(() => { if (!_isDisposed) IsLoading = false; });
+            }
+        }
+
+        // =========================================================================
+        // 8. TIER-2 PAGINATED LOADERS (Server-Side SQLite LIMIT/OFFSET)
+        // =========================================================================
+
+        private async Task LoadPayeesPageAsync()
+        {
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.Payees);
             try
             {
-                var data = await _orchestrator.GetAllCategoriesAsync(_cts.Token);
-                Console.WriteLine($"Loaded {data.Count()} categories from the orchestrator.");
+                var request = new TaxonomyPageRequest
+                {
+                    SearchText = PayeeSearchText,
+                    PrimaryFilter = SelectedPayeeFilter,
+                    Limit = PayeesPagination.PageSize,
+                    Offset = PayeesPagination.Offset
+                };
+
+                var page = await _orchestrator.GetPagedPayeesAsync(request, token);
+                if (!IsLatestTabRequest(TaxonomyTab.Payees, version, token)) return;
+
                 RunOnUIThread(() =>
                 {
-                    Categories.Clear();
-                    foreach (var item in data) Categories.Add(item);
-                    FilterCategories();
+                    if (!IsLatestTabRequest(TaxonomyTab.Payees, version, token)) return;
+
+                    FilteredPayees.ReplaceAll(page.Items);
+                    PayeesPagination.Update(page.Items.Count, page.TotalCount);
+                    _loadedTabs.Add(TaxonomyTab.Payees);
+                    _dirtyTabs.Remove(TaxonomyTab.Payees);
+                    MergePayeeCommand.NotifyCanExecuteChanged();
                 });
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                // TRAP THE ERROR: If Dapper fails, it will print here.
-                Console.WriteLine($"CRITICAL ERROR in LoadCategoriesAsync: {ex.Message}");
+                _logger.LogError(ex, "Failed to load paged Payees.");
             }
-            finally { if (!isSilent) IsLoading = false; }
+            finally
+            {
+                EndTabRequest(TaxonomyTab.Payees, cts);
+            }
         }
 
-        private async Task LoadTagsAsync(bool isSilent = false)
+        private async Task LoadTagRulesPageAsync(bool refreshMetadata)
         {
-            if (!isSilent) IsLoading = true;
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.TagRules);
             try
             {
-                var data = (await _orchestrator.GetAllTagsWithHierarchyAsync(_cts.Token)).ToList();
+                var selectedTags = AvailableTagRuleTags
+                    .Where(f => f.IsSelected)
+                    .Select(f => f.Name)
+                    .ToList();
+
+                var request = new TaxonomyPageRequest
+                {
+                    SearchText = TagRuleSearchText,
+                    PrimaryFilter = SelectedTagRuleFilter,
+                    SelectedFilters = selectedTags,
+                    Limit = TagRulesPagination.PageSize,
+                    Offset = TagRulesPagination.Offset
+                };
+
+                var pageTask = _orchestrator.GetPagedTagRulesAsync(request, token);
+                Task<IReadOnlyList<string>>? tagsMetaTask = refreshMetadata
+                    ? _orchestrator.GetDistinctRuleTagNamesAsync(token)
+                    : null;
+
+                if (tagsMetaTask != null)
+                    await Task.WhenAll(pageTask, tagsMetaTask);
+                else
+                    await pageTask;
+
+                if (!IsLatestTabRequest(TaxonomyTab.TagRules, version, token)) return;
+
+                var page = pageTask.Result;
+                var distinctTags = tagsMetaTask?.Result;
+
                 RunOnUIThread(() =>
                 {
-                    // 1. Hydrate Dynamic Multi-Select Dropdowns
-                    AvailableTagCategories.Clear();
-                    var distinctCategories = data
-                        .Where(t => !string.IsNullOrEmpty(t.CategoryName))
-                        .Select(t => t.CategoryName!)
-                        .Distinct()
-                        .OrderBy(c => c);
+                    if (!IsLatestTabRequest(TaxonomyTab.TagRules, version, token)) return;
 
-                    foreach (var cat in distinctCategories)
+                    if (distinctTags != null)
                     {
-                        // Wrap in SelectableFilter and inject the FilterTags callback
-                        AvailableTagCategories.Add(new SelectableFilter(cat, OnCategoryFilterToggled));
+                        var previouslyChecked = selectedTags.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        var rebuilt = distinctTags.Select(name =>
+                        {
+                            var f = new SelectableFilter(name, OnTagRuleFilterCheckboxToggled);
+                            if (previouslyChecked.Contains(name)) f.IsSelected = true;
+                            return f;
+                        });
+
+                        _suppressFilterCallbacks = true;
+                        try { AvailableTagRuleTags.ReplaceAll(rebuilt); }
+                        finally { _suppressFilterCallbacks = false; }
                     }
 
-                    AvailableTagSubCategories.Clear();
-                    var distinctSubCategories = data
-                        .Where(t => !string.IsNullOrEmpty(t.SubCategoryName))
-                        .Select(t => t.SubCategoryName!)
-                        .Distinct()
-                        .OrderBy(s => s);
-
-                    foreach (var sub in distinctSubCategories)
-                    {
-                        // Wrap in SelectableFilter and inject the FilterTags callback
-                        AvailableTagSubCategories.Add(new SelectableFilter(sub, FilterTags));
-                    }
-
-                    // 2. Hydrate the Grid
-                    Tags.Clear();
-                    foreach (var item in data) Tags.Add(item);
-                    FilterTags();
+                    FilteredTagRules.ReplaceAll(page.Items);
+                    TagRulesPagination.Update(page.Items.Count, page.TotalCount);
+                    _loadedTabs.Add(TaxonomyTab.TagRules);
+                    _dirtyTabs.Remove(TaxonomyTab.TagRules);
                 });
             }
             catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load paged Tag Rules.");
+            }
+            finally
+            {
+                EndTabRequest(TaxonomyTab.TagRules, cts);
+            }
         }
 
-        private async Task LoadPayeesAsync(bool isSilent = false)
+        private async Task LoadSynonymsPageAsync(bool refreshMetadata)
         {
-            if (!isSilent) IsLoading = true;
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.Synonyms);
             try
             {
-                var data = await _orchestrator.GetAllPayeesAsync(_cts.Token);
+                var selectedFields = AvailableSynonymField
+                    .Where(f => f.IsSelected)
+                    .Select(f => f.Name)
+                    .ToList();
+
+                var categoryScope = string.IsNullOrWhiteSpace(SelectedSynonymCategoryFilter) || SelectedSynonymCategoryFilter == "All"
+                    ? null
+                    : SelectedSynonymCategoryFilter;
+
+                var request = new TaxonomyPageRequest
+                {
+                    SearchText = SynonymSearchText,
+                    PrimaryFilter = categoryScope,
+                    SelectedFilters = selectedFields,
+                    Limit = SynonymsPagination.PageSize,
+                    Offset = SynonymsPagination.Offset
+                };
+
+                var pageTask = _orchestrator.GetPagedSynonymsAsync(request, token);
+                Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)>? metaTask = refreshMetadata
+                    ? _orchestrator.GetSynonymFilterMetadataAsync(categoryScope, token)
+                    : null;
+
+                if (metaTask != null)
+                    await Task.WhenAll(pageTask, metaTask);
+                else
+                    await pageTask;
+
+                if (!IsLatestTabRequest(TaxonomyTab.Synonyms, version, token)) return;
+
+                var page = pageTask.Result;
+                (IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)? meta = metaTask?.Result;
+
                 RunOnUIThread(() =>
                 {
-                    Payees.Clear();
-                    foreach (var item in data) Payees.Add(item);
-                    FilterPayees();
-                    MergePayeeCommand.NotifyCanExecuteChanged();
+                    if (!IsLatestTabRequest(TaxonomyTab.Synonyms, version, token)) return;
+
+                    if (meta.HasValue)
+                    {
+                        var previouslyChecked = selectedFields.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                        _suppressFilterCallbacks = true;
+                        try
+                        {
+                            var catOptions = new List<string> { "All" };
+                            catOptions.AddRange(meta.Value.Categories);
+                            AvailableSynonymCategory.ReplaceAll(catOptions);
+                            if (string.IsNullOrEmpty(SelectedSynonymCategoryFilter) || !catOptions.Contains(SelectedSynonymCategoryFilter))
+                                SelectedSynonymCategoryFilter = "All";
+
+                            var rebuiltFields = meta.Value.FieldTypes.Select(fName =>
+                            {
+                                var f = new SelectableFilter(fName, OnSynonymFieldCheckboxToggled);
+                                if (previouslyChecked.Contains(fName)) f.IsSelected = true;
+                                return f;
+                            });
+                            AvailableSynonymField.ReplaceAll(rebuiltFields);
+                        }
+                        finally
+                        {
+                            _suppressFilterCallbacks = false;
+                        }
+                    }
+
+                    FilteredSynonyms.ReplaceAll(page.Items);
+                    SynonymsPagination.Update(page.Items.Count, page.TotalCount);
+                    _loadedTabs.Add(TaxonomyTab.Synonyms);
+                    _dirtyTabs.Remove(TaxonomyTab.Synonyms);
                 });
             }
             catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load paged Synonyms.");
+            }
+            finally
+            {
+                EndTabRequest(TaxonomyTab.Synonyms, cts);
+            }
         }
 
-        private async Task LoadAccountsAsync(bool isSilent = false)
+        private async Task LoadImportBatchesPageAsync()
         {
-            if (!isSilent) IsLoading = true;
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.ImportBatches);
             try
             {
-                var data = (await _orchestrator.GetAllAccountsAsync(_cts.Token)).ToList();
+                var request = new TaxonomyPageRequest
+                {
+                    SearchText = ImportBatchSearchText,
+                    Limit = ImportBatchesPagination.PageSize,
+                    Offset = ImportBatchesPagination.Offset
+                };
+
+                var page = await _orchestrator.GetPagedImportBatchesAsync(request, token);
+                if (!IsLatestTabRequest(TaxonomyTab.ImportBatches, version, token)) return;
+
                 RunOnUIThread(() =>
                 {
-                    // 1. Hydrate Dynamic Dropdowns
-                    AvailableAccountEntities.Clear();
-                    var distinctEntities = data
-                        .Where(a => !string.IsNullOrEmpty(a.EntityName))
-                        .Select(a => a.EntityName!)
-                        .Distinct()
-                        .OrderBy(e => e);
+                    if (!IsLatestTabRequest(TaxonomyTab.ImportBatches, version, token)) return;
 
-                    foreach (var entity in distinctEntities)
+                    FilteredImportBatches.ReplaceAll(page.Items);
+                    ImportBatchesPagination.Update(page.Items.Count, page.TotalCount);
+                    _loadedTabs.Add(TaxonomyTab.ImportBatches);
+                    _dirtyTabs.Remove(TaxonomyTab.ImportBatches);
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load paged Import Batches.");
+            }
+            finally
+            {
+                EndTabRequest(TaxonomyTab.ImportBatches, cts);
+            }
+        }
+
+        // Tier-2 Pagination Navigation Commands (with rollback on failed fetch)
+        [RelayCommand]
+        public async Task NextPageAsync(TaxonomyTab tab)
+        {
+            var state = GetPaginationState(tab);
+            if (state == null || !state.CanGoNext) return;
+
+            int previousOffset = state.Offset;
+            state.Offset += state.PageSize;
+            await LoadTabCoreAsync(tab, refreshMetadata: false);
+
+            // Roll back if the page returned empty past the end of the dataset
+            if (state.Offset > 0 && state.Offset >= state.TotalCount)
+                state.Offset = previousOffset;
+        }
+
+        [RelayCommand]
+        public async Task PreviousPageAsync(TaxonomyTab tab)
+        {
+            var state = GetPaginationState(tab);
+            if (state == null || !state.CanGoPrevious) return;
+
+            state.Offset = Math.Max(0, state.Offset - state.PageSize);
+            await LoadTabCoreAsync(tab, refreshMetadata: false);
+        }
+
+        private PaginationState? GetPaginationState(TaxonomyTab tab) => tab switch
+        {
+            TaxonomyTab.Payees => PayeesPagination,
+            TaxonomyTab.TagRules => TagRulesPagination,
+            TaxonomyTab.Synonyms => SynonymsPagination,
+            TaxonomyTab.ImportBatches => ImportBatchesPagination,
+            _ => null
+        };
+
+        // =========================================================================
+        // 9. TIER-1 LAZY IN-MEMORY LOADERS (Small Bounded Tables)
+        // =========================================================================
+
+        private async Task LoadCategoriesAsync()
+        {
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.Categories);
+            try
+            {
+                var data = await _orchestrator.GetAllCategoriesAsync(token);
+                if (!IsLatestTabRequest(TaxonomyTab.Categories, version, token)) return;
+
+                RunOnUIThread(() =>
+                {
+                    if (!IsLatestTabRequest(TaxonomyTab.Categories, version, token)) return;
+                    _categories = data.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                    _loadedTabs.Add(TaxonomyTab.Categories);
+                    _dirtyTabs.Remove(TaxonomyTab.Categories);
+                    FilterCategories();
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { _logger.LogError(ex, "Failed to load Categories."); }
+            finally { EndTabRequest(TaxonomyTab.Categories, cts); }
+        }
+
+        private async Task LoadSubCategoriesAsync()
+        {
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.SubCategories);
+            try
+            {
+                var data = (await _orchestrator.GetAllSubCategoriesWithHierarchyAsync(token)).ToList();
+                if (!IsLatestTabRequest(TaxonomyTab.SubCategories, version, token)) return;
+
+                RunOnUIThread(() =>
+                {
+                    if (!IsLatestTabRequest(TaxonomyTab.SubCategories, version, token)) return;
+
+                    var previouslyChecked = AvailableSubCatgCategory.Where(f => f.IsSelected).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var distinctCats = data
+                        .Where(s => !string.IsNullOrEmpty(s.CategoryName))
+                        .Select(s => s.CategoryName!)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(c => c)
+                        .Select(cat =>
+                        {
+                            var f = new SelectableFilter(cat, () => { if (!_suppressFilterCallbacks) FilterSubCategories(); });
+                            if (previouslyChecked.Contains(cat)) f.IsSelected = true;
+                            return f;
+                        });
+
+                    _suppressFilterCallbacks = true;
+                    try { AvailableSubCatgCategory.ReplaceAll(distinctCats); }
+                    finally { _suppressFilterCallbacks = false; }
+
+                    _subCategories = data;
+                    _loadedTabs.Add(TaxonomyTab.SubCategories);
+                    _dirtyTabs.Remove(TaxonomyTab.SubCategories);
+                    FilterSubCategories();
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { _logger.LogError(ex, "Failed to load SubCategories."); }
+            finally { EndTabRequest(TaxonomyTab.SubCategories, cts); }
+        }
+
+        private async Task LoadTagsPageAsync(bool refreshMetadata)
+        {
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.Tags);
+            try
+            {
+                var selectedCats = AvailableTagCategories
+                    .Where(f => f.IsSelected)
+                    .Select(f => f.Name)
+                    .ToList();
+
+                var selectedSubs = AvailableTagSubCategories
+                    .Where(f => f.IsSelected)
+                    .Select(f => f.Name)
+                    .ToList();
+
+                (IReadOnlyList<string> Categories, IReadOnlyList<string> SubCategories)? meta = null;
+
+                // When Categories change or the tab reloads, fetch cascading SubCategory metadata FIRST
+                // so any SubCategory that no longer belongs to the selected Categories is pruned before
+                // querying the page (prevents a false empty page when switching Categories).
+                if (refreshMetadata)
+                {
+                    meta = await _orchestrator.GetTagFilterMetadataAsync(selectedCats, token);
+                    if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return;
+
+                    var validSubSet = meta.Value.SubCategories.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    selectedSubs = selectedSubs.Where(validSubSet.Contains).ToList();
+                }
+
+                var request = new TaxonomyPageRequest
+                {
+                    SearchText = TagSearchText,
+                    PrimaryFilter = SelectedTagFilter,
+                    SelectedFilters = selectedCats,
+                    SecondarySelectedFilters = selectedSubs,
+                    Limit = TagsPagination.PageSize,
+                    Offset = TagsPagination.Offset
+                };
+
+                var page = await _orchestrator.GetPagedTagsAsync(request, token);
+                if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return;
+
+                RunOnUIThread(() =>
+                {
+                    if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return;
+
+                    if (meta.HasValue)
                     {
-                        // Wrap in SelectableFilter and inject the Filter* callback
-                        AvailableAccountEntities.Add(entity);
+                        var checkedCats = selectedCats.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        var checkedSubs = selectedSubs.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                        _suppressFilterCallbacks = true;
+                        try
+                        {
+                            AvailableTagCategories.ReplaceAll(meta.Value.Categories.Select(cat =>
+                            {
+                                var f = new SelectableFilter(cat, OnTagCategoryFilterToggled);
+                                if (checkedCats.Contains(cat)) f.IsSelected = true;
+                                return f;
+                            }));
+
+                            AvailableTagSubCategories.ReplaceAll(meta.Value.SubCategories.Select(sub =>
+                            {
+                                var f = new SelectableFilter(sub, OnTagSubCategoryFilterToggled);
+                                if (checkedSubs.Contains(sub)) f.IsSelected = true;
+                                return f;
+                            }));
+                        }
+                        finally
+                        {
+                            _suppressFilterCallbacks = false;
+                        }
                     }
 
-                    // Hydrate the grid
-                    Accounts.Clear();
-                    foreach (var item in data) Accounts.Add(item);
+                    FilteredTags.ReplaceAll(page.Items);
+                    TagsPagination.Update(page.Items.Count, page.TotalCount);
+                    _loadedTabs.Add(TaxonomyTab.Tags);
+                    _dirtyTabs.Remove(TaxonomyTab.Tags);
+                });
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load paged Tags.");
+            }
+            finally
+            {
+                EndTabRequest(TaxonomyTab.Tags, cts);
+            }
+        }
+
+        /// <summary>
+        /// Loads Accounts strictly through masked AccountDisplayDto projections so raw
+        /// account/card numbers never enter UI memory.
+        /// </summary>
+        private async Task LoadAccountsAsync()
+        {
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.Accounts);
+            try
+            {
+                var data = (await _orchestrator.GetAccountDisplaysAsync(token)).ToList();
+                if (!IsLatestTabRequest(TaxonomyTab.Accounts, version, token)) return;
+
+                RunOnUIThread(() =>
+                {
+                    if (!IsLatestTabRequest(TaxonomyTab.Accounts, version, token)) return;
+
+                    var entityOptions = new List<string> { "All" };
+                    entityOptions.AddRange(data
+                        .Where(a => !string.IsNullOrWhiteSpace(a.InstitutionName))
+                        .Select(a => a.InstitutionName)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(e => e));
+
+                    _suppressFilterCallbacks = true;
+                    try
+                    {
+                        AvailableAccountEntities.ReplaceAll(entityOptions);
+                        if (string.IsNullOrEmpty(SelectedAccountEntityFilter) || !entityOptions.Contains(SelectedAccountEntityFilter))
+                            SelectedAccountEntityFilter = "All";
+                    }
+                    finally { _suppressFilterCallbacks = false; }
+
+                    _accounts = data;
+                    _loadedTabs.Add(TaxonomyTab.Accounts);
+                    _dirtyTabs.Remove(TaxonomyTab.Accounts);
                     FilterAccounts();
                 });
             }
             catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
+            catch (Exception ex) { _logger.LogError(ex, "Failed to load masked Accounts."); }
+            finally { EndTabRequest(TaxonomyTab.Accounts, cts); }
         }
 
-        private async Task LoadEntitiesAsync(bool isSilent = false)
+        private async Task LoadEntitiesAsync()
         {
-            if (!isSilent) IsLoading = true;
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.Entities);
             try
             {
-                var data = await _orchestrator.GetAllEntitiesAsync(_cts.Token);
+                var data = await _orchestrator.GetAllEntitiesAsync(token);
+                if (!IsLatestTabRequest(TaxonomyTab.Entities, version, token)) return;
+
                 RunOnUIThread(() =>
                 {
-                    Entities.Clear();
-                    foreach (var item in data) Entities.Add(item);
-
+                    if (!IsLatestTabRequest(TaxonomyTab.Entities, version, token)) return;
+                    _entities = data.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                    _loadedTabs.Add(TaxonomyTab.Entities);
+                    _dirtyTabs.Remove(TaxonomyTab.Entities);
                     FilterEntities();
                     MergeEntityCommand.NotifyCanExecuteChanged();
                 });
             }
             catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
+            catch (Exception ex) { _logger.LogError(ex, "Failed to load Entities."); }
+            finally { EndTabRequest(TaxonomyTab.Entities, cts); }
         }
 
-        private async Task LoadSubCategoriesAsync(bool isSilent = false)
+        private async Task LoadUserSettingsAsync()
         {
-            if (!isSilent) IsLoading = true;
+            var (cts, token, version) = BeginTabRequest(TaxonomyTab.UserSettings);
             try
             {
-                var data = await _orchestrator.GetAllSubCategoriesWithHierarchyAsync(_cts.Token);
+                var data = await _orchestrator.GetAllSettingsAsync(token);
+                if (!IsLatestTabRequest(TaxonomyTab.UserSettings, version, token)) return;
+
                 RunOnUIThread(() =>
                 {
-                    // 1. Hydrate Dynamic Multi-Select Dropdowns
-                    AvailableSubCatgCategory.Clear();
-                    var distinctCategories = data
-                        .Where(s => !string.IsNullOrEmpty(s.CategoryName))
-                        .Select(s => s.CategoryName!)
-                        .Distinct()
-                        .OrderBy(c => c);
-
-                    foreach (var cat in distinctCategories)
-                    {
-                        // Wrap in SelectableFilter and inject the Filter* callback
-                        AvailableSubCatgCategory.Add(new SelectableFilter(cat, FilterSubCategories));
-                    }
-
-                    SubCategories.Clear();
-                    foreach (var item in data) SubCategories.Add(item);
-                    FilterSubCategories();
-                });
-            }
-            catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
-        }
-
-        private async Task LoadTagRulesAsync(bool isSilent = false)
-        {
-            if (!isSilent) IsLoading = true;
-            try
-            {
-                var data = (await _orchestrator.GetAllTagRulesWithHierarchyAsync(_cts.Token)).ToList();
-                RunOnUIThread(() =>
-                {
-                    // 1. Hydrate Dynamic Multi-Select Dropdowns
-                    AvailableTagRuleTags.Clear();
-                    var distinctTags = data
-                        .Where(t => !string.IsNullOrEmpty(t.TagName))
-                        .Select(t => t.TagName!)
-                        .Distinct()
-                        .OrderBy(c => c);
-
-                    foreach (var tag in distinctTags)
-                    {
-                        // Wrap in SelectableFilter and inject the Filter* callback
-                        AvailableTagRuleTags.Add(new SelectableFilter(tag, FilterTagRules));
-                    }
-
-                    // Hydrate the grid
-                    TagRules.Clear();
-                    foreach (var item in data) TagRules.Add(item);
-                    FilterTagRules();
-                });
-            }
-            catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
-        }
-
-        private async Task LoadSynonymsAsync(bool isSilent = false)
-        {
-            if (!isSilent) IsLoading = true;
-            Console.WriteLine("Loading synonyms from the orchestrator...");
-            try
-            {
-                var data = await _orchestrator.GetAllSynonymsWithHierarchyAsync(_cts.Token);
-                Console.WriteLine($"Loaded {data.Count()} synonyms from the orchestrator.");
-                RunOnUIThread(() =>
-                {
-                    // 1. Hydrate Dynamic Multi-Select Dropdowns
-                    AvailableSynonymCategory.Clear();
-                    AvailableSynonymField.Clear();
-                    var distinctCategoryTypes = data
-                        .Where(s => !string.IsNullOrEmpty(s.CategoryName))
-                        .Select(s => s.CategoryName!)
-                        .Distinct()
-                        .OrderBy(c => c);
-
-                    var distinctFields = data
-                        .Where(s => !string.IsNullOrEmpty(s.FieldType))
-                        .Select(s => s.FieldType!)
-                        .Distinct()
-                        .OrderBy(f => f);
-
-                    foreach (var cat in distinctCategoryTypes)
-                    {
-                        // Wrap in SelectableFilter and inject the Filter* callback
-                        AvailableSynonymCategory.Add(cat);
-                    }
-
-                    foreach (var field in distinctFields)
-                    {
-                        AvailableSynonymField.Add(new SelectableFilter(field, FilterSynonyms));
-                    }
-
-                    Synonyms.Clear();
-                    foreach (var item in data) Synonyms.Add(item);
-                    FilterSynonyms();
-                });
-            }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                // TRAP THE ERROR: If Dapper fails, it will print here.
-                Console.WriteLine($"CRITICAL ERROR in LoadSynonymsAsync: {ex.Message}");
-            }
-            finally { if (!isSilent) IsLoading = false; }
-        }
-
-        private async Task LoadImportBatchesAsync(bool isSilent = false)
-        {
-            if (!isSilent) IsLoading = true;
-            try
-            {
-                var data = await _orchestrator.GetAllImportBatchesAsync(_cts.Token);
-                RunOnUIThread(() =>
-                {
-                    ImportBatches.Clear();
-                    foreach (var item in data) ImportBatches.Add(item);
-                    FilterImportBatches();
-                });
-            }
-            catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
-        }
-
-        private async Task LoadUserSettingsAsync(bool isSilent = false)
-        {
-            if (!isSilent) IsLoading = true;
-            try
-            {
-                var data = await _orchestrator.GetAllSettingsAsync(_cts.Token);
-                RunOnUIThread(() =>
-                {
-                    UserSettings.Clear();
-                    foreach (var item in data)
-                    {
-                        Console.WriteLine($"Loaded UserSetting: Key={item.SettingKey}, Value={item.SettingValue}");
-                        UserSettings.Add(item);
-                    }
+                    if (!IsLatestTabRequest(TaxonomyTab.UserSettings, version, token)) return;
+                    _userSettings = data.OrderBy(s => s.SettingKey, StringComparer.OrdinalIgnoreCase).ToList();
+                    _loadedTabs.Add(TaxonomyTab.UserSettings);
+                    _dirtyTabs.Remove(TaxonomyTab.UserSettings);
                     FilterUserSettings();
                 });
             }
             catch (OperationCanceledException) { }
-            finally { if (!isSilent) IsLoading = false; }
+            catch (Exception ex) { _logger.LogError(ex, "Failed to load User Settings."); }
+            finally { EndTabRequest(TaxonomyTab.UserSettings, cts); }
         }
 
-        #endregion
+        // =========================================================================
+        // 10. FILTER CALLBACKS, CLEAR COMMANDS & TIER-1 PROJECTIONS
+        // =========================================================================
 
-        #region In-Memory UI Filters
+        private void OnTagRuleFilterCheckboxToggled()
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ =>
+            {
+                TagRulesPagination.ResetToFirstPage();
+                return LoadTagRulesPageAsync(refreshMetadata: false);
+            }, LogBackgroundError);
+        }
+
+        private void OnSynonymFieldCheckboxToggled()
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ =>
+            {
+                SynonymsPagination.ResetToFirstPage();
+                return LoadSynonymsPageAsync(refreshMetadata: false);
+            }, LogBackgroundError);
+        }
 
         [RelayCommand]
         public void ClearCategoryFilters()
         {
-            // Bypasses the database entirely. Setting IsSelected to false
-            // automatically fires the FilterTags() callback you wired in the wrapper.
-            foreach (var filter in AvailableTagCategories)
-            {
-                filter.IsSelected = false;
-            }
+            _suppressFilterCallbacks = true;
+            try { foreach (var f in AvailableTagCategories) f.IsSelected = false; }
+            finally { _suppressFilterCallbacks = false; }
+
+            TagsPagination.ResetToFirstPage();
+            _ = LoadTagsPageAsync(refreshMetadata: true);
         }
 
         [RelayCommand]
         public void ClearSubCategoryFilters()
         {
-            foreach (var filter in AvailableTagSubCategories)
-            {
-                filter.IsSelected = false;
-            }
-        }
+            _suppressFilterCallbacks = true;
+            try { foreach (var f in AvailableTagSubCategories) f.IsSelected = false; }
+            finally { _suppressFilterCallbacks = false; }
 
-        [RelayCommand]
-        public void ClearTagFilters()
-        {
-            foreach (var filter in AvailableTagRuleTags)
-            {
-                filter.IsSelected = false;
-            }
+            TagsPagination.ResetToFirstPage();
+            _ = LoadTagsPageAsync(refreshMetadata: false);
         }
 
         [RelayCommand]
         public void ClearSubCatgFilters()
         {
-            foreach (var filter in AvailableSubCatgCategory)
-            {
-                filter.IsSelected = false;
-            }
+            _suppressFilterCallbacks = true;
+            try { foreach (var f in AvailableSubCatgCategory) f.IsSelected = false; }
+            finally { _suppressFilterCallbacks = false; }
+            FilterSubCategories();
+        }
+
+        [RelayCommand]
+        public void ClearTagFilters()
+        {
+            _suppressFilterCallbacks = true;
+            try { foreach (var f in AvailableTagRuleTags) f.IsSelected = false; }
+            finally { _suppressFilterCallbacks = false; }
+
+            TagRulesPagination.ResetToFirstPage();
+            _ = LoadTagRulesPageAsync(refreshMetadata: false);
         }
 
         [RelayCommand]
         public void ClearFieldTypeFilters()
         {
-            foreach (var filter in AvailableSynonymField)
-            {
-                filter.IsSelected = false;
-            }
+            _suppressFilterCallbacks = true;
+            try { foreach (var f in AvailableSynonymField) f.IsSelected = false; }
+            finally { _suppressFilterCallbacks = false; }
+
+            SynonymsPagination.ResetToFirstPage();
+            _ = LoadSynonymsPageAsync(refreshMetadata: false);
         }
 
-        private void FilterImportBatches()
+        [RelayCommand]
+        public void ClearTabSearch(TaxonomyTab tab)
         {
-            RunOnUIThread(() =>
+            switch (tab)
             {
-                FilteredImportBatches.Clear();
-                var search = ImportBatchSearchText?.Trim().ToLowerInvariant() ?? "";
-                var query = string.IsNullOrEmpty(search) ? ImportBatches : ImportBatches.Where(b => b.FileName != null && b.FileName.ToLowerInvariant().Contains(search));
-                foreach (var item in query) FilteredImportBatches.Add(item);
-            });
+                case TaxonomyTab.Payees: PayeeSearchText = string.Empty; break;
+                case TaxonomyTab.Tags: TagSearchText = string.Empty; break;
+                case TaxonomyTab.Categories: CategorySearchText = string.Empty; break;
+                case TaxonomyTab.SubCategories: SubCategorySearchText = string.Empty; break;
+                case TaxonomyTab.Accounts: AccountSearchText = string.Empty; break;
+                case TaxonomyTab.Entities: EntitySearchText = string.Empty; break;
+                case TaxonomyTab.TagRules: TagRuleSearchText = string.Empty; break;
+                case TaxonomyTab.Synonyms: SynonymSearchText = string.Empty; break;
+                case TaxonomyTab.ImportBatches: ImportBatchSearchText = string.Empty; break;
+                case TaxonomyTab.UserSettings: UserSettingSearchText = string.Empty; break;
+            }
         }
 
         private void FilterCategories()
         {
             RunOnUIThread(() =>
             {
-                FilteredCategories.Clear();
-                var search = CategorySearchText?.Trim().ToLowerInvariant() ?? "";
-                var query = string.IsNullOrEmpty(search) ? Categories : Categories.Where(c => c.Name != null && c.Name.ToLowerInvariant().Contains(search));
-                foreach (var item in query) FilteredCategories.Add(item);
+                var search = CategorySearchText?.Trim() ?? string.Empty;
+                var results = string.IsNullOrEmpty(search)
+                    ? _categories
+                    : _categories.Where(c => c.Name != null && c.Name.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
+
+                FilteredCategories.ReplaceAll(results);
+                CategoriesCountText = FormatCount(results.Count, _categories.Count);
             });
         }
 
@@ -611,25 +1104,23 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             RunOnUIThread(() =>
             {
-                FilteredSubCategories.Clear();
-                var search = SubCategorySearchText?.Trim().ToLowerInvariant() ?? "";
+                var search = SubCategorySearchText?.Trim() ?? string.Empty;
+                IEnumerable<SubCategoryHierarchyDto> query = _subCategories;
 
-                var query = string.IsNullOrEmpty(search) ? SubCategories : SubCategories.Where(s =>
-                    (s.SubCategoryName != null && s.SubCategoryName.ToLowerInvariant().Contains(search)) ||
-                    (s.CategoryName != null && s.CategoryName.ToLowerInvariant().Contains(search)));
-
-                // 3. Strict Relational Column Filters (Multi-Select)
-                var selectedCategories = AvailableSubCatgCategory
-                    .Where(f => f.IsSelected)
-                    .Select(f => f.Name)
-                    .ToList();
-
-                if (selectedCategories.Any())
+                if (!string.IsNullOrEmpty(search))
                 {
-                    query = query.Where(s => s.CategoryName != null && selectedCategories.Contains(s.CategoryName));
+                    query = query.Where(s =>
+                        (s.SubCategoryName != null && s.SubCategoryName.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
+                        (s.CategoryName != null && s.CategoryName.Contains(search, StringComparison.OrdinalIgnoreCase)));
                 }
 
-                foreach (var item in query) FilteredSubCategories.Add(item);
+                var selectedCats = AvailableSubCatgCategory.Where(f => f.IsSelected).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (selectedCats.Count > 0)
+                    query = query.Where(s => s.CategoryName != null && selectedCats.Contains(s.CategoryName));
+
+                var results = query.ToList();
+                FilteredSubCategories.ReplaceAll(results);
+                SubCategoriesCountText = FormatCount(results.Count, _subCategories.Count);
             });
         }
 
@@ -637,35 +1128,43 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             RunOnUIThread(() =>
             {
-                FilteredAccounts.Clear();
-                var query = Accounts.AsEnumerable();
+                IEnumerable<AccountDisplayDto> query = _accounts;
 
-                // 1. Apply Text Search
                 if (!string.IsNullOrWhiteSpace(AccountSearchText))
                 {
-                    var search = AccountSearchText.Trim().ToLowerInvariant();
+                    var search = AccountSearchText.Trim();
                     query = query.Where(a =>
-                        (a.AccountNumber != null && a.AccountNumber.ToLowerInvariant().Contains(search)) ||
-                        (a.CardNumber != null && a.CardNumber.ToLowerInvariant().Contains(search)) ||
-                        (a.EntityName != null && a.EntityName.ToLowerInvariant().Contains(search)));
+                        a.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                        a.MaskedNumber.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                        a.InstitutionName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                        (a.AccountType != null && a.AccountType.Contains(search, StringComparison.OrdinalIgnoreCase)));
                 }
 
-                // 2. Apply Dropdown Filter (Based on AccountType or CreditLimit)
                 if (!string.IsNullOrEmpty(SelectedAccountFilter) && SelectedAccountFilter != "All")
                 {
                     if (SelectedAccountFilter == "Credit Lines (Cards/Loans)")
-                        query = query.Where(a => a.AccountType != null && (a.AccountType.Contains("Credit") || a.AccountType.Contains("Loan") || (decimal.TryParse(a.CreditLimit, out var creditLimit) && creditLimit > 0)));
+                    {
+                        query = query.Where(a =>
+                            a.HasCardNumber ||
+                            (a.AccountType != null && (a.AccountType.Contains("Credit", StringComparison.OrdinalIgnoreCase) || a.AccountType.Contains("Loan", StringComparison.OrdinalIgnoreCase))) ||
+                            (decimal.TryParse(a.CreditLimit, out var limit) && limit > 0));
+                    }
                     else if (SelectedAccountFilter == "Bank Accounts (Cash/Checking)")
-                        query = query.Where(a => a.AccountType != null && (a.AccountType.Contains("Checking") || a.AccountType.Contains("Savings") || a.AccountType.Contains("Cash")));
+                    {
+                        query = query.Where(a =>
+                            a.AccountType != null && (
+                                a.AccountType.Contains("Checking", StringComparison.OrdinalIgnoreCase) ||
+                                a.AccountType.Contains("Savings", StringComparison.OrdinalIgnoreCase) ||
+                                a.AccountType.Contains("Cash", StringComparison.OrdinalIgnoreCase)));
+                    }
                 }
 
-                // 3. Strict Relational Column Filters
-                if (!string.IsNullOrEmpty(SelectedAccountEntityFilter))
-                {
-                    query = query.Where(a => a.EntityName == SelectedAccountEntityFilter);
-                }
+                if (!string.IsNullOrEmpty(SelectedAccountEntityFilter) && SelectedAccountEntityFilter != "All")
+                    query = query.Where(a => string.Equals(a.InstitutionName, SelectedAccountEntityFilter, StringComparison.OrdinalIgnoreCase));
 
-                foreach (var item in query) FilteredAccounts.Add(item);
+                var results = query.ToList();
+                FilteredAccounts.ReplaceAll(results);
+                AccountsCountText = FormatCount(results.Count, _accounts.Count);
             });
         }
 
@@ -673,191 +1172,15 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             RunOnUIThread(() =>
             {
-                FilteredEntities.Clear();
-                var search = EntitySearchText?.Trim().ToLowerInvariant() ?? "";
-                var query = string.IsNullOrEmpty(search) ? Entities : Entities.Where(e => e.Name != null && e.Name.ToLowerInvariant().Contains(search));
-                foreach (var item in query) FilteredEntities.Add(item);
-            });
-        }
+                var search = EntitySearchText?.Trim() ?? string.Empty;
+                var results = string.IsNullOrEmpty(search)
+                    ? _entities
+                    : _entities.Where(e =>
+                        (e.Name != null && e.Name.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
+                        (e.Country != null && e.Country.Contains(search, StringComparison.OrdinalIgnoreCase))).ToList();
 
-        private void OnCategoryFilterToggled()
-        {
-            RunOnUIThread(() =>
-            {
-                // 1. Get all currently checked Categories
-                var selectedCategories = AvailableTagCategories
-                    .Where(c => c.IsSelected)
-                    .Select(c => c.Name)
-                    .ToList();
-
-                // 2. Remember what Sub-Categories were already checked
-                var previouslySelectedSubs = AvailableTagSubCategories
-                    .Where(s => s.IsSelected)
-                    .Select(s => s.Name)
-                    .ToList();
-
-                // 3. Clear the Sub-Category dropdown entirely
-                AvailableTagSubCategories.Clear();
-
-                // 4. Determine which Sub-Categories should be visible
-                IEnumerable<string> validSubCatsQuery = Tags
-                    .Where(t => !string.IsNullOrEmpty(t.SubCategoryName))
-                    .Select(t => t.SubCategoryName!);
-
-                // If ANY categories are checked, restrict the sub-categories to ONLY those parents
-                if (selectedCategories.Any())
-                {
-                    validSubCatsQuery = Tags
-                        .Where(t => t.CategoryName != null && selectedCategories.Contains(t.CategoryName) && !string.IsNullOrEmpty(t.SubCategoryName))
-                        .Select(t => t.SubCategoryName!);
-                }
-
-                var newDistinctSubCats = validSubCatsQuery.Distinct().OrderBy(s => s);
-
-                // 5. Repopulate the Sub-Category dropdown
-                foreach (var subCat in newDistinctSubCats)
-                {
-                    // Note: The child filter only needs to trigger FilterTags(), not another cascade
-                    var filter = new SelectableFilter(subCat, FilterTags);
-
-                    // Re-apply the checkmark if it's still a valid option
-                    if (previouslySelectedSubs.Contains(subCat))
-                    {
-                        filter.IsSelected = true;
-                    }
-
-                    AvailableTagSubCategories.Add(filter);
-                }
-
-                // 6. Finally, refresh the DataGrid
-                FilterTags();
-            });
-        }
-
-        private void FilterTagRules()
-        {
-            RunOnUIThread(() =>
-            {
-                FilteredTagRules.Clear();
-                var query = TagRules.AsEnumerable();
-
-                // 1. Apply Text Search
-                if (!string.IsNullOrWhiteSpace(TagRuleSearchText))
-                {
-                    var search = TagRuleSearchText.Trim().ToLowerInvariant();
-                    query = query.Where(r =>
-                        (r.Keyword != null && r.Keyword.ToLowerInvariant().Contains(search)) ||
-                        (r.TagName != null && r.TagName.ToLowerInvariant().Contains(search)));
-                }
-
-                // 2. Apply Dropdown Filter (Assuming Priority >= 10 is High)
-                if (!string.IsNullOrEmpty(SelectedTagRuleFilter) && SelectedTagRuleFilter != "All")
-                {
-                    if (SelectedTagRuleFilter == "High Priority")
-                        query = query.Where(r => r.Priority >= 10);
-                    else if (SelectedTagRuleFilter == "Standard Priority")
-                        query = query.Where(r => r.Priority < 10);
-                }
-
-                // 3. Strict Relational Column Filters (Multi-Select)
-                var selectedTags = AvailableTagRuleTags
-                    .Where(f => f.IsSelected)
-                    .Select(f => f.Name)
-                    .ToList();
-
-                if (selectedTags.Any())
-                {
-                    query = query.Where(t => t.TagName != null && selectedTags.Contains(t.TagName));
-                }
-
-                foreach (var item in query) FilteredTagRules.Add(item);
-            });
-        }
-
-        partial void OnSelectedSynonymCategoryFilterChanged(string? value)
-        {
-            RunOnUIThread(() =>
-            {
-                // 1. Remember what was checked so we can re-check it if it still exists in the new category
-                var previouslySelected = AvailableSynonymField
-                    .Where(f => f.IsSelected)
-                    .Select(f => f.Name)
-                    .ToList();
-
-                // 2. Clear the dropdown list entirely
-                AvailableSynonymField.Clear();
-
-                // 3. Determine which fields should be visible in the dropdown
-                IEnumerable<string> validFieldsQuery = Synonyms
-                    .Where(s => !string.IsNullOrEmpty(s.FieldType))
-                    .Select(s => s.FieldType!);
-
-                // If a specific category is selected, filter the dropdown options to ONLY that category
-                if (!string.IsNullOrEmpty(value))
-                {
-                    validFieldsQuery = Synonyms
-                        .Where(s => s.CategoryName == value && !string.IsNullOrEmpty(s.FieldType))
-                        .Select(s => s.FieldType!);
-                }
-
-                var newDistinctFields = validFieldsQuery.Distinct().OrderBy(f => f);
-
-                // 4. Repopulate the dropdown with only the valid fields
-                foreach (var field in newDistinctFields)
-                {
-                    // Re-create the filter wrapper
-                    var filter = new SelectableFilter(field, FilterSynonyms);
-
-                    // If the user previously had this checked, keep it checked
-                    if (previouslySelected.Contains(field))
-                    {
-                        filter.IsSelected = true;
-                    }
-
-                    AvailableSynonymField.Add(filter);
-                }
-
-                // 5. Finally, refresh the DataGrid
-                FilterSynonyms();
-            });
-        }
-
-        private void FilterSynonyms()
-        {
-            RunOnUIThread(() =>
-            {
-                FilteredSynonyms.Clear();
-                var query = Synonyms.AsEnumerable();
-
-                // 1. Apply Text Search
-                if (!string.IsNullOrWhiteSpace(SynonymSearchText))
-                {
-                    var search = SynonymSearchText.Trim().ToLowerInvariant();
-                    query = query.Where(s =>
-                        (s.SynonymName != null && s.SynonymName.ToLowerInvariant().Contains(search)) ||
-                        (s.CategoryName != null && s.CategoryName.ToLowerInvariant().Contains(search)) ||
-                        (s.FieldType != null && s.FieldType.ToLowerInvariant().Contains(search)));
-                }
-
-                // 2. Strict Relational Column Filters (Multi-Select)
-
-                if (!string.IsNullOrEmpty(SelectedSynonymCategoryFilter))
-                {
-                    query = query.Where(s => s.CategoryName == SelectedSynonymCategoryFilter);
-                }
-
-                // Check Fields (FieldType Filter)
-                var selectedFieldTypes = AvailableSynonymField
-                    .Where(f => f.IsSelected)
-                    .Select(f => f.Name)
-                    .ToList();
-
-                if (selectedFieldTypes.Any())
-                {
-                    query = query.Where(t => t.FieldType != null && selectedFieldTypes.Contains(t.FieldType));
-                }
-
-                foreach (var item in query) FilteredSynonyms.Add(item);
+                FilteredEntities.ReplaceAll(results);
+                EntitiesCountText = FormatCount(results.Count, _entities.Count);
             });
         }
 
@@ -865,381 +1188,333 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             RunOnUIThread(() =>
             {
-                FilteredUserSettings.Clear();
-                var search = UserSettingSearchText?.Trim().ToLowerInvariant() ?? "";
-                var query = string.IsNullOrEmpty(search) ? UserSettings : UserSettings.Where(u =>
-                    (u.SettingKey != null && u.SettingKey.ToLowerInvariant().Contains(search)) ||
-                    (u.SettingValue != null && u.SettingValue.ToLowerInvariant().Contains(search)));
-                foreach (var item in query) FilteredUserSettings.Add(item);
+                var search = UserSettingSearchText?.Trim() ?? string.Empty;
+                var results = string.IsNullOrEmpty(search)
+                    ? _userSettings
+                    : _userSettings.Where(u =>
+                        (u.SettingKey != null && u.SettingKey.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
+                        (u.SettingValue != null && u.SettingValue.Contains(search, StringComparison.OrdinalIgnoreCase))).ToList();
+
+                FilteredUserSettings.ReplaceAll(results);
+                UserSettingsCountText = FormatCount(results.Count, _userSettings.Count);
             });
         }
 
-        private void FilterPayees()
+        private void OnTagCategoryFilterToggled()
         {
-            RunOnUIThread(() =>
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ =>
             {
-                FilteredPayees.Clear();
-                var query = Payees.AsEnumerable();
+                TagsPagination.ResetToFirstPage();
+                return LoadTagsPageAsync(refreshMetadata: true);
+            }, LogBackgroundError);
+        }
 
-                if (!string.IsNullOrWhiteSpace(PayeeSearchText))
-                {
-                    var search = PayeeSearchText.Trim().ToLowerInvariant();
-                    query = query.Where(p => p.Name != null && p.Name.ToLowerInvariant().Contains(search));
-                }
-
-                foreach (var item in query)
-                {
-                    FilteredPayees.Add(item);
-                }
-            });
+        private void OnTagSubCategoryFilterToggled()
+        {
+            if (_suppressFilterCallbacks || !_isInitialized) return;
+            _serverSearchDebounce.DebounceAsync(_ =>
+            {
+                TagsPagination.ResetToFirstPage();
+                return LoadTagsPageAsync(refreshMetadata: false);
+            }, LogBackgroundError);
         }
 
         private void FilterTags()
         {
             RunOnUIThread(() =>
             {
-                FilteredTags.Clear();
-                var query = Tags.AsEnumerable();
+                IEnumerable<TagHierarchyDto> query = _tags;
 
-                // 1. Apply Text Search (Fuzzy)
                 if (!string.IsNullOrWhiteSpace(TagSearchText))
                 {
-                    var search = TagSearchText.Trim().ToLowerInvariant();
+                    var search = TagSearchText.Trim();
                     query = query.Where(t =>
-                        (t.TagName != null && t.TagName.ToLowerInvariant().Contains(search)) ||
-                        (t.SubCategoryName != null && t.SubCategoryName.ToLowerInvariant().Contains(search)) ||
-                        (t.CategoryName != null && t.CategoryName.ToLowerInvariant().Contains(search)));
+                        (t.TagName != null && t.TagName.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
+                        (t.SubCategoryName != null && t.SubCategoryName.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
+                        (t.CategoryName != null && t.CategoryName.Contains(search, StringComparison.OrdinalIgnoreCase)));
                 }
 
-                // 2. Apply Standard Dropdown Filter (Binary: Categorized vs Misc)
                 if (!string.IsNullOrEmpty(SelectedTagFilter) && SelectedTagFilter != "All")
                 {
-                    if (SelectedTagFilter == "Categorized")
-                        query = query.Where(t => t.CategoryId.HasValue);
-                    else if (SelectedTagFilter == "Uncategorized (Misc)")
-                        query = query.Where(t => !t.CategoryId.HasValue);
+                    if (SelectedTagFilter == "Categorized") query = query.Where(t => t.CategoryId.HasValue);
+                    else if (SelectedTagFilter == "Uncategorized (Misc)") query = query.Where(t => !t.CategoryId.HasValue);
                 }
 
-                // 3. Strict Relational Column Filters (Multi-Select)
+                var selectedCats = AvailableTagCategories.Where(f => f.IsSelected).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (selectedCats.Count > 0)
+                    query = query.Where(t => t.CategoryName != null && selectedCats.Contains(t.CategoryName));
 
-                // Check Categories
-                var selectedCategories = AvailableTagCategories
-                    .Where(f => f.IsSelected)
-                    .Select(f => f.Name)
-                    .ToList();
+                var selectedSubs = AvailableTagSubCategories.Where(f => f.IsSelected).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (selectedSubs.Count > 0)
+                    query = query.Where(t => t.SubCategoryName != null && selectedSubs.Contains(t.SubCategoryName));
 
-                if (selectedCategories.Any())
-                {
-                    query = query.Where(t => t.CategoryName != null && selectedCategories.Contains(t.CategoryName));
-                }
-
-                // Check Sub-Categories
-                var selectedSubCategories = AvailableTagSubCategories
-                    .Where(f => f.IsSelected)
-                    .Select(f => f.Name)
-                    .ToList();
-
-                if (selectedSubCategories.Any())
-                {
-                    query = query.Where(t => t.SubCategoryName != null && selectedSubCategories.Contains(t.SubCategoryName));
-                }
-
-                // 4. Push Results to UI
-                foreach (var item in query) FilteredTags.Add(item);
+                var results = query.ToList();
+                FilteredTags.ReplaceAll(results);
+                TagsCountText = FormatCount(results.Count, _tags.Count);
             });
         }
 
-        #endregion
+        private static string FormatCount(int filtered, int total) =>
+            filtered == total ? $"{total:N0} records" : $"{filtered:N0} of {total:N0} records";
 
-        #region Row-Level Action Commands & Guardrails
+        // =========================================================================
+        // 11. ROW-LEVEL CRUD COMMANDS (Idempotent + Overlay Protected)
+        // =========================================================================
 
-        // --- CATEGORIES (Create & Update) ---
-        [RelayCommand] public void OpenCreateCategory() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Category, FormMode.Create));
-        [RelayCommand] public void UpdateCategory(Category category) { if (category != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Category, FormMode.Update, category.Id)); }
-
-        // --- CATEGORIES ---
-        [RelayCommand]
-        public async Task DeleteCategoryAsync(Category category)
+        /// <summary>
+        /// Standardized idempotent wrapper for destructive commands (Delete / Revert).
+        /// Prevents double-click races, shows confirmation, locks UI with loading overlay,
+        /// and surfaces business hard-blocks as friendly Warning toasts.
+        /// </summary>
+        private async Task ExecuteConfirmedMutationAsync(
+            string dialogTitle,
+            string dialogMessage,
+            string overlayMessage,
+            Func<CancellationToken, Task> mutationAsync,
+            TaxonomyTab? forceRefreshTab = null)
         {
-            if (category == null) return;
+            if (_isMutating || _isDisposed) return;
 
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage(
-                "Safe Re-Parenting Warning",
-                $"Deleting category '{category.Name}' will decouple child subcategories without deleting them. Proceed?",
-                tcs));
-
-            var confirmed = await tcs.Task;
-            if (!confirmed) return;
-
-            await _orchestrator.DeleteCategorySafeAsync(category.Id, _cts.Token);
-            await LoadCategoriesAsync(isSilent: true);
-        }
-
-        // --- SUBCATEGORIES ---
-        [RelayCommand] public void OpenCreateSubCategory() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.SubCategory, FormMode.Create));
-        [RelayCommand] public void UpdateSubCategory(SubCategoryHierarchyDto sub) { if (sub != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.SubCategory, FormMode.Update, sub.SubCategoryId)); }
-
-        [RelayCommand]
-        public async Task DeleteSubCategoryAsync(SubCategoryHierarchyDto sub)
-        {
-            if (sub == null) return;
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage("Safe Re-Parenting Warning", $"Deleting '{sub.SubCategoryName}' will unlink it from tags. Proceed?", tcs));
-            if (await tcs.Task)
+            _isMutating = true;
+            try
             {
-                await _orchestrator.DeleteSubCategorySafeAsync(sub.SubCategoryId, _cts.Token);
-                await LoadSubCategoriesAsync(isSilent: true);
-            }
-        }
+                var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _broker.Send(new ShowConfirmationMessage(dialogTitle, dialogMessage, tcs));
 
-        // --- ACCOUNTS ---
-        [RelayCommand] public void OpenCreateAccount() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Account, FormMode.Create));
-        [RelayCommand] public void UpdateAccount(Account account) { if (account != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Account, FormMode.Update, account.Id)); }
+                if (!await tcs.Task || _isDisposed) return;
 
-        [RelayCommand]
-        public async Task DeleteAccountAsync(Account account)
-        {
-            if (account == null) return;
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage("Delete Account", $"Are you sure you want to delete {account.AccountNumber}?", tcs));
-            if (await tcs.Task)
-            {
+                ShowOverlay(overlayMessage);
                 try
                 {
-                    await _orchestrator.DeleteAccountAsync(account.Id, _cts.Token);
-                    await LoadAccountsAsync(isSilent: true);
+                    await mutationAsync(_viewToken);
+
+                    // Used only for operations that don't emit EntityDeletedMessage (e.g., RevertImportBatchAsync)
+                    if (forceRefreshTab.HasValue)
+                    {
+                        _dirtyTabs.Add(forceRefreshTab.Value);
+                        if (SelectedTab == forceRefreshTab.Value)
+                            await LoadTabCoreAsync(forceRefreshTab.Value, refreshMetadata: true);
+                    }
                 }
-                catch (InvalidOperationException ex) // Catch Hard Block
+                catch (OperationCanceledException) { }
+                catch (InvalidOperationException ex)
                 {
-                    _broker.Send(new ToastNotificationMessage(ToastType.Warning, ex.Message));
+                    // Business Hard Blocks (e.g., Payee/Account linked to historical transactions)
+                    _broker.Send(new ToastNotificationMessage(ex.Message, NotificationType.Warning));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Mutation failed during '{Title}'.", dialogTitle);
+                }
+                finally
+                {
+                    HideOverlay();
                 }
             }
-        }
-
-        // --- ENTITIES (Institutions) ---
-        [RelayCommand] public void OpenCreateEntity() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Entity, FormMode.Create));
-        [RelayCommand] public void UpdateEntity(Entity entity) { if (entity != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Entity, FormMode.Update, entity.Id)); }
-
-        private bool CanMergeEntity(Entity entity) => Entities.Count > 1;
-        [RelayCommand(CanExecute = nameof(CanMergeEntity))] public void MergeEntity(Entity entity) { if (entity != null) _broker.Send(new ShowEntityMergeModalMessage(DomainEntity.Entity, entity.Id, entity.Name)); }
-
-        [RelayCommand]
-        public async Task DeleteEntityAsync(Entity entity)
-        {
-            if (entity == null) return;
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage("Delete Institution", $"Are you sure you want to delete '{entity.Name}'?", tcs));
-            if (await tcs.Task)
+            finally
             {
-                await _orchestrator.DeleteEntityAsync(entity.Id, _cts.Token);
-                await LoadEntitiesAsync(isSilent: true);
+                _isMutating = false;
             }
-        }
-
-        // --- TAG RULES ---
-        [RelayCommand] public void OpenCreateTagRule() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.TagRule, FormMode.Create));
-        [RelayCommand] public void UpdateTagRule(TagRuleHierarchyDto rule) { if (rule != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.TagRule, FormMode.Update, rule.TagRuleId)); }
-
-        [RelayCommand]
-        public async Task DeleteTagRuleAsync(TagRuleHierarchyDto rule)
-        {
-            if (rule == null) return;
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage("Delete Rule", $"Delete rule for keyword '{rule.Keyword}'?", tcs));
-            if (await tcs.Task)
-            {
-                await _orchestrator.DeleteTagRuleAsync(rule.TagRuleId, _cts.Token);
-                await LoadTagRulesAsync(isSilent: true);
-            }
-        }
-
-        // --- SYNONYMS ---
-        [RelayCommand] public void OpenCreateSynonym() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Synonym, FormMode.Create));
-        [RelayCommand] public void UpdateSynonym(SynonymsHierarchyDto synonym) { if (synonym != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Synonym, FormMode.Update, synonym.SynonymsId)); }
-
-        [RelayCommand]
-        public async Task DeleteSynonymAsync(SynonymsHierarchyDto synonym)
-        {
-            if (synonym == null) return;
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage("Delete Synonym", $"Delete synonym '{synonym.SynonymName}'?", tcs));
-            if (await tcs.Task)
-            {
-                await _orchestrator.DeleteSynonymAsync(synonym.SynonymsId, _cts.Token);
-                await LoadSynonymsAsync(isSilent: true);
-            }
-        }
-
-        // --- USER SETTINGS ---
-        // Only update is provided since deleting core configuration keys can break the application[cite: 3].
-        [RelayCommand]
-        public void UpdateUserSetting(UserSetting setting)
-        {
-            if (setting != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.UserSetting, FormMode.Update, setting.SettingKey.GetHashCode())); // Treat HashCode as ID if no integer ID exists
         }
 
         // --- PAYEES ---
+        [RelayCommand] public void OpenCreatePayee() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Payee, FormMode.Create));
+        [RelayCommand] public void UpdatePayee(Payee? payee) { if (payee != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Payee, FormMode.Update, payee.Id)); }
+        private bool CanMergePayee(Payee? payee) => PayeesPagination.TotalCount > 1;
+        [RelayCommand(CanExecute = nameof(CanMergePayee))] public void MergePayee(Payee? payee) { if (payee != null) _broker.Send(new ShowEntityMergeModalMessage(DomainEntity.Payee, payee.Id, payee.Name)); }
         [RelayCommand]
-        public void OpenCreatePayee()
-        {
-            _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Payee, FormMode.Create));
-        }
-
-        [RelayCommand]
-        public void UpdatePayee(Payee payee)
-        {
-            if (payee == null) return;
-            _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Payee, FormMode.Update, payee.Id));
-        }
-
-        private bool CanMergePayee(Payee payee) => Payees.Count > 1;
-
-        [RelayCommand(CanExecute = nameof(CanMergePayee))]
-        public void MergePayee(Payee payee)
-        {
-            if (payee == null) return;
-            _broker.Send(new ShowEntityMergeModalMessage(DomainEntity.Payee, payee.Id, payee.Name));
-        }
-
-        [RelayCommand]
-        public async Task DeletePayeeAsync(Payee payee)
-        {
-            if (payee == null) return;
-
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage(
-                "Delete Payee",
-                $"Are you sure you want to delete '{payee.Name}'? If historical transactions are linked, this will be strictly blocked to protect AIS tax records.",
-                tcs));
-
-            var confirmed = await tcs.Task;
-            if (!confirmed) return;
-
-            try
-            {
-                await _orchestrator.DeletePayeeAsync(payee.Id, _cts.Token);
-                await LoadPayeesAsync(isSilent: true);
-            }
-            catch (InvalidOperationException ex)
-            {
-                _broker.Send(new ToastNotificationMessage(ex.Message, NotificationType.Warning));
-            }
-        }
+        public Task DeletePayeeAsync(Payee? payee) => payee == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Delete Payee",
+            $"Are you sure you want to delete '{payee.Name}'? If historical transactions are linked, this will be strictly blocked to protect AIS tax records.",
+            "Deleting payee...",
+            ct => _orchestrator.DeletePayeeAsync(payee.Id, ct));
 
         // --- TAGS ---
+        [RelayCommand] public void OpenCreateTag() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Tag, FormMode.Create));
+        [RelayCommand] public void UpdateTag(TagHierarchyDto? tag) { if (tag != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Tag, FormMode.Update, tag.TagId)); }
         [RelayCommand]
-        public void OpenCreateTag()
+        public Task DeleteTagAsync(TagHierarchyDto? tag) => tag == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Safe Re-Parenting Warning",
+            $"Deleting tag '{tag.TagName}' will safely re-parent all historical transactions to the system 'Misc Tag'. Associated tag rules will be removed. Proceed?",
+            "Deleting tag...",
+            ct => _orchestrator.DeleteTagSafeAsync(tag.TagId, ct));
+
+        // --- CATEGORIES ---
+        [RelayCommand] public void OpenCreateCategory() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Category, FormMode.Create));
+        [RelayCommand] public void UpdateCategory(Category? category) { if (category != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Category, FormMode.Update, category.Id)); }
+        [RelayCommand]
+        public Task DeleteCategoryAsync(Category? category) => category == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Safe Re-Parenting Warning",
+            $"Deleting category '{category.Name}' will decouple child subcategories without deleting them. Proceed?",
+            "Deleting category...",
+            ct => _orchestrator.DeleteCategorySafeAsync(category.Id, ct));
+
+        // --- SUBCATEGORIES ---
+        [RelayCommand] public void OpenCreateSubCategory() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.SubCategory, FormMode.Create));
+        [RelayCommand] public void UpdateSubCategory(SubCategoryHierarchyDto? sub) { if (sub != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.SubCategory, FormMode.Update, sub.SubCategoryId)); }
+        [RelayCommand]
+        public Task DeleteSubCategoryAsync(SubCategoryHierarchyDto? sub) => sub == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Safe Re-Parenting Warning",
+            $"Deleting '{sub.SubCategoryName}' will unlink it from tags. Proceed?",
+            "Deleting sub-category...",
+            ct => _orchestrator.DeleteSubCategorySafeAsync(sub.SubCategoryId, ct));
+
+        // --- ACCOUNTS (Masked AccountDisplayDto) ---
+        [RelayCommand] public void OpenCreateAccount() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Account, FormMode.Create));
+        [RelayCommand] public void UpdateAccount(AccountDisplayDto? account) { if (account != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Account, FormMode.Update, account.Id)); }
+        [RelayCommand]
+        public Task DeleteAccountAsync(AccountDisplayDto? account) => account == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Delete Account",
+            $"Are you sure you want to delete '{account.DisplayName}'?",
+            "Deleting account...",
+            ct => _orchestrator.DeleteAccountAsync(account.Id, ct));
+
+        // --- ENTITIES (Institutions) ---
+        [RelayCommand] public void OpenCreateEntity() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Entity, FormMode.Create));
+        [RelayCommand] public void UpdateEntity(Entity? entity) { if (entity != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Entity, FormMode.Update, entity.Id)); }
+        private bool CanMergeEntity(Entity? entity) => _entities.Count > 1;
+        [RelayCommand(CanExecute = nameof(CanMergeEntity))] public void MergeEntity(Entity? entity) { if (entity != null) _broker.Send(new ShowEntityMergeModalMessage(DomainEntity.Entity, entity.Id, entity.Name)); }
+        [RelayCommand]
+        public Task DeleteEntityAsync(Entity? entity) => entity == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Delete Institution",
+            $"Are you sure you want to delete '{entity.Name}'?",
+            "Deleting institution...",
+            ct => _orchestrator.DeleteEntityAsync(entity.Id, ct));
+
+        // --- TAG RULES ---
+        [RelayCommand] public void OpenCreateTagRule() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.TagRule, FormMode.Create));
+        [RelayCommand] public void UpdateTagRule(TagRuleHierarchyDto? rule) { if (rule != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.TagRule, FormMode.Update, rule.TagRuleId)); }
+        [RelayCommand]
+        public Task DeleteTagRuleAsync(TagRuleHierarchyDto? rule) => rule == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Delete Rule",
+            $"Delete rule for keyword '{rule.Keyword}'?",
+            "Deleting tag rule...",
+            ct => _orchestrator.DeleteTagRuleAsync(rule.TagRuleId, ct));
+
+        // --- SYNONYMS ---
+        [RelayCommand] public void OpenCreateSynonym() => _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Synonym, FormMode.Create));
+        [RelayCommand] public void UpdateSynonym(SynonymsHierarchyDto? synonym) { if (synonym != null) _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Synonym, FormMode.Update, synonym.SynonymsId)); }
+        [RelayCommand]
+        public Task DeleteSynonymAsync(SynonymsHierarchyDto? synonym) => synonym == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "Delete Synonym",
+            $"Delete synonym '{synonym.SynonymName}'?",
+            "Deleting synonym...",
+            ct => _orchestrator.DeleteSynonymAsync(synonym.SynonymsId, ct));
+
+        // --- IMPORT BATCHES (Audit Logs) ---
+        [RelayCommand]
+        public Task RevertBatchAsync(ImportBatch? batch) => batch == null ? Task.CompletedTask : ExecuteConfirmedMutationAsync(
+            "CRITICAL: Revert Import Batch",
+            $"Reverting batch #{batch.Id} ('{batch.FileName}') will PERMANENTLY delete all extracted transactions imported in this batch and wipe the audit log. This cannot be undone. Are you certain?",
+            "Reverting import batch...",
+            ct => _transactionOrchestrator.RevertImportBatchAsync(batch.Id, ct),
+            forceRefreshTab: TaxonomyTab.ImportBatches);
+
+        // --- USER SETTINGS ---
+        [RelayCommand]
+        public void UpdateUserSetting(UserSetting? setting)
         {
-            _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Tag, FormMode.Create));
+            if (setting != null)
+                _broker.Send(new ShowEntityFormModalMessage(DomainEntity.UserSetting, FormMode.Update, setting.SettingKey.GetHashCode()));
         }
 
-        [RelayCommand]
-        public void UpdateTag(TagHierarchyDto tag)
+        // =========================================================================
+        // 12. REACTIVE BROKER SYNCHRONIZATION (Dirty-Tab Driven, Zero async void)
+        // =========================================================================
+
+        private void OnEntityChanged(object message)
         {
-            if (tag == null) return;
-            _broker.Send(new ShowEntityFormModalMessage(DomainEntity.Tag, FormMode.Update, tag.TagId));
+            if (_isDisposed) return;
+            _ = HandleEntityChangedAsync(message);
         }
 
-        [RelayCommand]
-        public async Task DeleteTagAsync(TagHierarchyDto tag)
+        private async Task HandleEntityChangedAsync(object message)
         {
-            if (tag == null) return;
-
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage(
-                "Safe Re-Parenting Warning",
-                $"Deleting tag '{tag.TagName}' will safely re-parent all historical transactions to the system 'Misc Tag'. Associated tag rules will be removed. Proceed?",
-                tcs));
-
-            var confirmed = await tcs.Task;
-            if (!confirmed) return;
-
-            await _orchestrator.DeleteTagSafeAsync(tag.TagId, _cts.Token);
-            await LoadTagsAsync(isSilent: true);
-        }
-
-        // --- AUDIT LOGS (IMPORT BATCHES) ---
-        [RelayCommand]
-        public async Task RevertBatchAsync(ImportBatch batch)
-        {
-            if (batch == null) return;
-
-            var tcs = new TaskCompletionSource<bool>();
-            _broker.Send(new ShowConfirmationMessage(
-                "CRITICAL: Revert Import Batch",
-                $"Reverting batch #{batch.Id} will PERMANENTLY delete all extracted transactions imported in this batch and wipe the audit log. This cannot be undone. Are you certain?",
-                tcs));
-
-            var confirmed = await tcs.Task;
-            if (!confirmed) return;
-
-            // RevertImportBatch is executed via orchestrator token
-            await _transactionOrchestrator.RevertImportBatchAsync(batch.Id, _cts.Token);
-            await LoadImportBatchesAsync(isSilent: true);
-        }
-
-        #endregion
-
-        #region Reactive Broker Synchronization
-
-        private async void OnEntityChanged(object message)
-        {
-            DomainEntity entityType = message switch
+            try
             {
-                EntitySavedMessage saved => saved.EntityType,
-                EntityUpdatedMessage updated => updated.EntityType,
-                EntityDeletedMessage deleted => deleted.EntityType,
-                _ => throw new InvalidOperationException("Unknown domain message.")
-            };
+                DomainEntity entityType = message switch
+                {
+                    EntitySavedMessage saved => saved.EntityType,
+                    EntityUpdatedMessage updated => updated.EntityType,
+                    EntityDeletedMessage deleted => deleted.EntityType,
+                    _ => throw new InvalidOperationException("Unknown domain message.")
+                };
 
-            switch (entityType)
+                // Mark the mutated tab AND all relational downstream tabs as dirty.
+                // Example: renaming an Entity invalidates both Entities and Accounts;
+                // deleting a Category invalidates Categories, SubCategories, and Tags.
+                var impactedTabs = entityType switch
+                {
+                    DomainEntity.Category => new[] { TaxonomyTab.Categories, TaxonomyTab.SubCategories, TaxonomyTab.Tags },
+                    DomainEntity.SubCategory => new[] { TaxonomyTab.SubCategories, TaxonomyTab.Tags },
+                    DomainEntity.Tag => new[] { TaxonomyTab.Tags, TaxonomyTab.TagRules },
+                    DomainEntity.Payee => new[] { TaxonomyTab.Payees },
+                    DomainEntity.Account => new[] { TaxonomyTab.Accounts },
+                    DomainEntity.Entity => new[] { TaxonomyTab.Entities, TaxonomyTab.Accounts },
+                    DomainEntity.TagRule => new[] { TaxonomyTab.TagRules },
+                    DomainEntity.Synonym => new[] { TaxonomyTab.Synonyms },
+                    DomainEntity.ImportBatch => new[] { TaxonomyTab.ImportBatches },
+                    DomainEntity.UserSetting => new[] { TaxonomyTab.UserSettings },
+                    _ => Array.Empty<TaxonomyTab>()
+                };
+
+                foreach (var tab in impactedTabs)
+                    _dirtyTabs.Add(tab);
+
+                // Refresh immediately ONLY if the user is currently looking at an impacted tab.
+                // All other impacted tabs will lazily reload the next time the user clicks them.
+                if (_isInitialized && impactedTabs.Contains(SelectedTab))
+                    await LoadTabCoreAsync(SelectedTab, refreshMetadata: true);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
             {
-                case DomainEntity.Category:
-                    await LoadCategoriesAsync(isSilent: true);
-                    await LoadSubCategoriesAsync(isSilent: true); // SubCategories rely on Categories
-                    await LoadTagsAsync(isSilent: true);          // Tags rely on Categories
-                    break;
-                case DomainEntity.Tag:
-                    await LoadTagsAsync(isSilent: true);
-                    await LoadTagRulesAsync(isSilent: true);      // Tag Rules rely on Tags
-                    break;
-                case DomainEntity.Payee:
-                    await LoadPayeesAsync(isSilent: true);
-                    break;
-                case DomainEntity.ImportBatch:
-                    await LoadImportBatchesAsync(isSilent: true);
-                    break;
-                case DomainEntity.Account:
-                    await LoadAccountsAsync(isSilent: true);
-                    await LoadAccountsAsync(isSilent: true);      // Accounts rely on Entities
-                    break;
-                case DomainEntity.SubCategory:
-                    await LoadSubCategoriesAsync(isSilent: true);
-                    await LoadTagsAsync(isSilent: true);          // Tags rely on SubCategories
-                    break;
-                case DomainEntity.TagRule:
-                    await LoadTagRulesAsync(isSilent: true);
-                    break;
-                case DomainEntity.UserSetting:
-                    await LoadUserSettingsAsync(isSilent: true);
-                    break;
-                case DomainEntity.Synonym:
-                    await LoadSynonymsAsync(isSilent: true);
-                    break;
-                case DomainEntity.Entity:
-                    await LoadEntitiesAsync(isSilent: true);
-                    break;
+                _logger.LogError(ex, "Failed to synchronize taxonomy tab after domain change.");
             }
         }
 
-        #endregion
+        // =========================================================================
+        // 13. LOADING OVERLAY HELPERS & DISPOSAL
+        // =========================================================================
+
+        private void ShowOverlay(string message)
+        {
+            _isOverlayActive = true;
+            _broker.Send(new ShowLoadingOverlayMessage(message));
+        }
+
+        private void HideOverlay()
+        {
+            if (_isOverlayActive)
+            {
+                _isOverlayActive = false;
+                _broker.Send(new HideLoadingOverlayMessage());
+            }
+        }
+
+        private void LogBackgroundError(Exception ex)
+            => _logger.LogError(ex, "Unhandled error inside debounced taxonomy search.");
 
         public override void Dispose()
         {
-            _cts.Cancel();
-            _cts.Dispose();
+            if (_isDisposed) return;
+            _isDisposed = true;
+
+            _inMemorySearchDebounce.Dispose();
+            _serverSearchDebounce.Dispose();
+
+            foreach (var kvp in _tabCts)
+            {
+                try { kvp.Value.Cancel(); } catch (ObjectDisposedException) { }
+            }
+            _tabCts.Clear();
+
+            try { _viewCts.Cancel(); } catch (ObjectDisposedException) { }
+            HideOverlay();
+
             base.Dispose();
+            GC.SuppressFinalize(this);
         }
     }
 }

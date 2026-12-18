@@ -19,6 +19,9 @@ public sealed record TaxonomyPageRequest
     /// <summary>Optional multi-select filter values (e.g., selected Tag names or Synonym FieldTypes).</summary>
     public IReadOnlyList<string>? SelectedFilters { get; init; }
 
+    /// <summary>Optional second multi-select filter (e.g., SubCategory names on the Tags tab).</summary>
+    public IReadOnlyList<string>? SecondarySelectedFilters { get; init; }
+
     /// <summary>Number of rows to fetch per page (clamped to a safe range in the service).</summary>
     public int Limit { get; init; } = 50;
 

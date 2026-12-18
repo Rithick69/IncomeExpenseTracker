@@ -19,6 +19,11 @@ public interface ITagService
     Task<int> GetTagIdByName(string name, CancellationToken ct = default);
     Task<List<Tag>> GetAllTags(CancellationToken ct = default);
 
+    Task<PagedResult<TagHierarchyDto>> GetPagedTagsAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+    Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> SubCategories)> GetTagFilterMetadataAsync(
+        IReadOnlyList<string>? selectedCategories = null,
+        CancellationToken ct = default);
+
     Task<IReadOnlyList<TagHierarchyDto>> GetAllTagsWithHierarchyAsync(CancellationToken ct = default);
     Task<PagedResult<TagRuleHierarchyDto>> GetPagedTagRulesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetDistinctRuleTagNamesAsync(CancellationToken ct = default);

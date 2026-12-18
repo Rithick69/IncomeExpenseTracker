@@ -130,6 +130,161 @@ public class TagService : ITagService, IDisposable
     }
 
     /// <summary>
+    /// Fetches a single page of Tags joined with their SubCategory and Category hierarchy.
+    /// Supports text search (Tag, SubCategory, or Category), Categorized/Misc filter,
+    /// and multi-select Category + SubCategory filters.
+    /// </summary>
+    public async Task<PagedResult<TagHierarchyDto>> GetPagedTagsAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var req = (request ?? new TaxonomyPageRequest()).Normalize();
+
+        try
+        {
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var conditions = new List<string>();
+                var parameters = new DynamicParameters();
+                parameters.Add("Limit", req.Limit);
+                parameters.Add("Offset", req.Offset);
+
+                // 1. Text search across Tag, SubCategory, and Category names
+                if (!string.IsNullOrEmpty(req.SearchText))
+                {
+                    conditions.Add(@"(t.Name LIKE @Search ESCAPE '\'
+                    OR s.Name LIKE @Search ESCAPE '\'
+                    OR c.Name LIKE @Search ESCAPE '\')");
+                    parameters.Add("Search", SqlLikeHelper.ToContainsPattern(req.SearchText));
+                }
+
+                // 2. Categorized vs Uncategorized (Misc) dropdown filter
+                if (string.Equals(req.PrimaryFilter, "Categorized", StringComparison.OrdinalIgnoreCase))
+                {
+                    conditions.Add("c.Id IS NOT NULL");
+                }
+                else if (string.Equals(req.PrimaryFilter, "Uncategorized (Misc)", StringComparison.OrdinalIgnoreCase))
+                {
+                    conditions.Add("c.Id IS NULL");
+                }
+
+                // 3. Multi-select Category filter
+                if (req.SelectedFilters is { Count: > 0 })
+                {
+                    conditions.Add("c.Name IN @Categories");
+                    parameters.Add("Categories", req.SelectedFilters);
+                }
+
+                // 4. Multi-select SubCategory filter
+                if (req.SecondarySelectedFilters is { Count: > 0 })
+                {
+                    conditions.Add("s.Name IN @SubCategories");
+                    parameters.Add("SubCategories", req.SecondarySelectedFilters);
+                }
+
+                var whereClause = conditions.Count > 0
+                    ? "WHERE " + string.Join(" AND ", conditions)
+                    : string.Empty;
+
+                const string joins = @"
+                FROM Tags t
+                LEFT JOIN SubCategories s ON t.SubCategoryId = s.Id
+                LEFT JOIN Categories c ON s.CategoryId = c.Id";
+
+                var pageSql = $@"
+                SELECT
+                    t.Id AS TagId,
+                    t.Name AS TagName,
+                    s.Id AS SubCategoryId,
+                    s.Name AS SubCategoryName,
+                    c.Id AS CategoryId,
+                    c.Name AS CategoryName
+                {joins}
+                {whereClause}
+                ORDER BY t.Name COLLATE NOCASE ASC, t.Id ASC
+                LIMIT @Limit OFFSET @Offset;";
+
+                var items = (await conn.QueryAsync<TagHierarchyDto>(
+                    new CommandDefinition(pageSql, parameters, cancellationToken: cancelToken))).ToList();
+
+                // Optimization: skip COUNT(1) when Page 1 already holds the full result set
+                int totalCount;
+                if (req.Offset == 0 && items.Count < req.Limit)
+                {
+                    totalCount = items.Count;
+                }
+                else
+                {
+                    var countSql = $"SELECT COUNT(1) {joins} {whereClause};";
+                    totalCount = await conn.ExecuteScalarAsync<int>(
+                        new CommandDefinition(countSql, parameters, cancellationToken: cancelToken));
+                }
+
+                return new PagedResult<TagHierarchyDto> { Items = items, TotalCount = totalCount };
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch paged tags (Offset={Offset}, Limit={Limit}).", req.Offset, req.Limit);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Returns distinct Category and SubCategory names currently referenced by Tags.
+    /// When <paramref name="selectedCategories"/> is non-empty, SubCategories are scoped to
+    /// those Categories to power the cascading filter dropdowns under pagination.
+    /// </summary>
+    public async Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> SubCategories)> GetTagFilterMetadataAsync(
+        IReadOnlyList<string>? selectedCategories = null,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                const string catSql = @"
+            SELECT DISTINCT c.Name
+            FROM Tags t
+            INNER JOIN SubCategories s ON t.SubCategoryId = s.Id
+            INNER JOIN Categories c ON s.CategoryId = c.Id
+            WHERE c.Name IS NOT NULL AND c.Name != ''
+            ORDER BY c.Name COLLATE NOCASE ASC;";
+
+                var categories = (await conn.QueryAsync<string>(
+                    new CommandDefinition(catSql, cancellationToken: cancelToken))).ToList();
+
+                bool filterByCat = selectedCategories is { Count: > 0 };
+                var subSql = filterByCat
+                    ? @"SELECT DISTINCT s.Name
+                FROM Tags t
+                INNER JOIN SubCategories s ON t.SubCategoryId = s.Id
+                INNER JOIN Categories c ON s.CategoryId = c.Id
+                WHERE c.Name IN @Categories AND s.Name IS NOT NULL AND s.Name != ''
+                ORDER BY s.Name COLLATE NOCASE ASC;"
+                    : @"SELECT DISTINCT s.Name
+                FROM Tags t
+                INNER JOIN SubCategories s ON t.SubCategoryId = s.Id
+                WHERE s.Name IS NOT NULL AND s.Name != ''
+                ORDER BY s.Name COLLATE NOCASE ASC;";
+
+                var subCategories = (await conn.QueryAsync<string>(
+                    new CommandDefinition(subSql, new { Categories = selectedCategories }, cancellationToken: cancelToken))).ToList();
+
+                return ((IReadOnlyList<string>)categories, (IReadOnlyList<string>)subCategories);
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch tag filter metadata.");
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Returns all Tags joined with their SubCategory and Category names for Tier-1 lazy display.
     /// </summary>
     public async Task<IReadOnlyList<TagHierarchyDto>> GetAllTagsWithHierarchyAsync(CancellationToken ct = default)

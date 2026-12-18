@@ -189,7 +189,7 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
     {
         try
         {
-            return await _tagService.GetAllTagsWithHierarchyAsync(ct);
+            return await _tagService.GetAllTagsWithHierarchyAsync(ct: ct);
         }
         catch (Exception)
         {
@@ -290,6 +290,18 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
                 CrudOperation.Read,
                 "Locale_Error_Get_AllImportBatch"
             ));
+            throw;
+        }
+    }
+
+    public async Task<PagedResult<ImportBatch>> GetPagedImportBatchesAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        try { return await _importBatchService.GetPagedImportBatchesAsync(request, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read paged import batches.");
+            _broker.Send(new CrudErrorMessage(DomainEntity.ImportBatch, CrudOperation.Read, "Locale_Error_Get_AllImportBatch"));
             throw;
         }
     }
@@ -620,6 +632,31 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
     }
 
+    public async Task<PagedResult<TagHierarchyDto>> GetPagedTagsAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        try { return await _tagService.GetPagedTagsAsync(request, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read paged tags.");
+            _broker.Send(new CrudErrorMessage(DomainEntity.Tag, CrudOperation.Read, "Locale_Error_Read_AllTag"));
+            throw;
+        }
+    }
+
+    public async Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> SubCategories)> GetTagFilterMetadataAsync(
+        IReadOnlyList<string>? selectedCategories = null,
+        CancellationToken ct = default)
+    {
+        try { return await _tagService.GetTagFilterMetadataAsync(selectedCategories, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read tag filter metadata.");
+            throw;
+        }
+    }
+
     public async Task UpdateTagAsync(int tagId, string name, int? subCategoryId = null, CancellationToken ct = default)
     {
         try
@@ -727,6 +764,30 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
             throw;
         }
     }
+
+    public async Task<PagedResult<TagRuleHierarchyDto>> GetPagedTagRulesAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        try { return await _tagService.GetPagedTagRulesAsync(request, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read paged tag rules.");
+            _broker.Send(new CrudErrorMessage(DomainEntity.TagRule, CrudOperation.Read, "Locale_Error_Read_TagRule"));
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<string>> GetDistinctRuleTagNamesAsync(CancellationToken ct = default)
+    {
+        try { return await _tagService.GetDistinctRuleTagNamesAsync(ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read distinct tag rule names.");
+            throw;
+        }
+    }
+
     public async Task<int> AddTagRuleAsync(string keyword, int tagId, CancellationToken ct = default)
     {
         try
@@ -1199,6 +1260,31 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
     }
 
+    public async Task<PagedResult<SynonymsHierarchyDto>> GetPagedSynonymsAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        try { return await _synonymService.GetPagedSynonymsAsync(request, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read paged synonyms.");
+            _broker.Send(new CrudErrorMessage(DomainEntity.Synonym, CrudOperation.Read, "Locale_Error_Read_AllSynonym"));
+            throw;
+        }
+    }
+
+    public async Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)> GetSynonymFilterMetadataAsync(
+        string? category = null,
+        CancellationToken ct = default)
+    {
+        try { return await _synonymService.GetSynonymFilterMetadataAsync(category, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read synonym filter metadata.");
+            throw;
+        }
+    }
+
     public async Task LearnFromCorrectionAsync(string rawSynonym, string fieldType, string category, CancellationToken ct = default)
     {
         try
@@ -1406,6 +1492,18 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
                 CrudOperation.Read,
                 "Locale_Error_Read_AllPayee"
             ));
+            throw;
+        }
+    }
+
+    public async Task<PagedResult<Payee>> GetPagedPayeesAsync(TaxonomyPageRequest request, CancellationToken ct = default)
+    {
+        try { return await _payeeService.GetPagedPayeesAsync(request, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read paged payees.");
+            _broker.Send(new CrudErrorMessage(DomainEntity.Payee, CrudOperation.Read, "Locale_Error_Read_AllPayee"));
             throw;
         }
     }

@@ -136,6 +136,11 @@ public interface IMasterDataOrchestrator
 
     Task<List<Tag>> GetAllTagsAsync(CancellationToken ct = default);
     Task<int> GetOrCreateTagAsync(string name, int? subCategoryId = null, CancellationToken ct = default);
+
+    Task<PagedResult<TagHierarchyDto>> GetPagedTagsAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+    Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> SubCategories)> GetTagFilterMetadataAsync(
+        IReadOnlyList<string>? selectedCategories = null,
+        CancellationToken ct = default);
     Task UpdateTagAsync(int tagId, string name, int? subCategoryId = null, CancellationToken ct = default);
 
     /// <summary>
