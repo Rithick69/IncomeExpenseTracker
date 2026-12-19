@@ -1,26 +1,26 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class SubCategoryFormViewModel : FormViewModelBase
     {
-        // --- AUTO-COMPLETE BINDINGS ---
-        public ObservableCollection<string> AvailableCategories { get; } = new();
-        private List<SubCategoryHierarchyDto> _allSubCategories = new();
+        // RangeObservableCollection emits a single Reset instead of N Add events when hydrating AutoCompleteBox.
+        public RangeObservableCollection<string> AvailableCategories { get; } = new();
+
+        // Fast O(1) lookup from Category Name -> Category Id built from GetAllCategoriesAsync
+        // (fixes previous bug where Categories with 0 existing subcategories failed to resolve).
+        private Dictionary<string, int> _categoryIdsByName = new(StringComparer.OrdinalIgnoreCase);
 
         // --- FORM FIELDS ---
-        private string _categoryName = string.Empty;
-
         private string _name = string.Empty;
         public string Name
         {
@@ -29,13 +29,24 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _name, value))
                 {
-                    TriggerCompositeValidation();
+                    var check = InputValidator.ValidateTaxonomyName(value, "SubCategory Name", isRequired: true, maxLength: 60);
+                    if (!check.IsValid)
+                    {
+                        CancelPropertyValidation(nameof(Name));
+                        AddError(nameof(Name), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        ClearError(nameof(Name));
+                        TriggerCompositeValidation();
+                    }
 
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
 
+        private string _categoryName = string.Empty;
         public string CategoryName
         {
             get => _categoryName;
@@ -43,7 +54,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _categoryName, value))
                 {
-                    TriggerCompositeValidation();
+                    var check = InputValidator.ValidateTaxonomyName(value, "Category", isRequired: false, maxLength: 60);
+                    if (!check.IsValid)
+                    {
+                        AddError(nameof(CategoryName), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        ClearError(nameof(CategoryName));
+                        TriggerCompositeValidation();
+                    }
+
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
@@ -59,47 +80,73 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             try
             {
+                // Run Category list fetch and (only in Update mode) SubCategory hydration concurrently.
+                var categoriesTask = Orchestrator.GetAllCategoriesAsync(ViewToken);
+                Task<IEnumerable<SubCategoryHierarchyDto>>? subCategoriesTask = IsUpdateMode
+                    ? Orchestrator.GetAllSubCategoriesWithHierarchyAsync(ViewToken)
+                    : null;
 
-                // Hydrate Categories for the AutoCompleteBox
-                var categories = await Orchestrator.GetAllCategoriesAsync(ViewCts.Token);
+                if (subCategoriesTask != null)
+                    await Task.WhenAll(categoriesTask, subCategoriesTask);
+                else
+                    await categoriesTask;
 
-                // Fetch the existing record
-                _allSubCategories = (await Orchestrator.GetAllSubCategoriesWithHierarchyAsync(ViewCts.Token)).ToList();
-                var existing = _allSubCategories.FirstOrDefault(p => p.SubCategoryId == ExcludeId);
+                var categories = categoriesTask.Result;
+                var categoryMap = categories
+                    .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+                    .GroupBy(c => c.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+
+                var categoryNames = categoryMap.Keys
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var existing = subCategoriesTask?.Result
+                    .FirstOrDefault(s => s.SubCategoryId == ExcludeId);
 
                 RunOnUIThread(() =>
                 {
-                    AvailableCategories.Clear();
-                    foreach (var c in categories) if (!string.IsNullOrEmpty(c.Name)) AvailableCategories.Add(c.Name);
+                    _categoryIdsByName = categoryMap;
+                    AvailableCategories.ReplaceAll(categoryNames);
 
                     if (existing != null)
                     {
-                        // Set the backing field directly to bypass the debounced uniqueness check on load
-                        _name = existing.SubCategoryName ?? "";
+                        // Assign both backing fields directly so loading existing values does not fire composite DB validation.
+                        _name = existing.SubCategoryName ?? string.Empty;
+                        _categoryName = existing.CategoryName ?? string.Empty;
+
                         OnPropertyChanged(nameof(Name));
-                        CategoryName = existing.CategoryName ?? string.Empty;
+                        OnPropertyChanged(nameof(CategoryName));
                     }
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 });
             }
-            catch (OperationCanceledException) { /* Silently abort */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        // --- COMPOSITE VALIDATION ENGINE ---
+        // --- COMPOSITE VALIDATION ENGINE: UNIQUE(Name, CategoryId) ---
         private void TriggerCompositeValidation()
         {
-            // We can only validate the combination if both fields have values
-            if (string.IsNullOrWhiteSpace(Name) || string.IsNullOrWhiteSpace(CategoryName))
+            if (string.IsNullOrWhiteSpace(Name))
             {
+                CancelPropertyValidation(nameof(Name));
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(CategoryName))
+            {
+                // No parent category chosen; cancel any pending composite check and clear duplicate error.
+                CancelPropertyValidation(nameof(Name));
                 ClearError(nameof(Name));
                 return;
             }
 
-            // Instantly resolve the CategoryName to the CategoryId using the in-memory cache
-            var targetCat = _allSubCategories.FirstOrDefault(t => t.CategoryName != null && t.CategoryName.Equals(CategoryName.Trim(), StringComparison.OrdinalIgnoreCase));
-
-            if (targetCat == null)
+            if (!_categoryIdsByName.TryGetValue(CategoryName.Trim(), out int targetCategoryId))
             {
-                // If the user typed a non-existent Category, we can't check composite uniqueness yet
+                // User typed a brand-new Category that does not exist yet in SQLite,
+                // so a (Name, CategoryId) duplicate is impossible.
+                CancelPropertyValidation(nameof(Name));
                 ClearError(nameof(Name));
                 return;
             }
@@ -107,25 +154,25 @@ namespace IncomeExpenditureTracker.UI.MasterData
             var props = new Dictionary<string, object>
             {
                 { "Name", Name.Trim() },
-                { "CategoryId", targetCat.CategoryId } // Validate against the actual foreign key
+                { "CategoryId", targetCategoryId }
             };
 
-            // Will check UNIQUE(Name, CategoryId) via the Orchestrator
-            ValidateUniqueCompositeAsync(DomainEntity.SubCategory, props, nameof(Name), "This Name is already mapped to this exact Category.");
+            ValidateUniqueCompositeAsync(
+                DomainEntity.SubCategory,
+                props,
+                nameof(Name),
+                "This SubCategory already exists under the selected Category.");
         }
 
-        // --- BASE CLASS OVERRIDES ---
-
-        protected override bool CanSave()
-            => !HasErrors && !string.IsNullOrWhiteSpace(Name);
+        protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
-            // Dynamically resolve or create the parent Entity (Merchant/Institution) from the AutoCompleteBox string
             int? categoryId = null;
             if (!string.IsNullOrWhiteSpace(CategoryName))
             {
-                categoryId = await Orchestrator.GetOrCreateCategoryAsync(CategoryName, ct);
+                // Resolve or create the parent Category from the AutoCompleteBox value.
+                categoryId = await Orchestrator.GetOrCreateCategoryAsync(CategoryName.Trim(), ct);
             }
 
             var subCategory = new SubCategory
@@ -135,16 +182,11 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 CategoryId = categoryId
             };
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
-            {
                 await Orchestrator.UpdateSubCategoryAsync(subCategory, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.SubCategory, subCategory.Id));
-            }
             else
-            {
                 await Orchestrator.GetOrCreateSubCategoryAsync(subCategory.Name, subCategory.CategoryId, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.SubCategory));
-            }
         }
     }
 }

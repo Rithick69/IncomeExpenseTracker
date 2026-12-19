@@ -1,23 +1,22 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class TagRuleFormViewModel : FormViewModelBase
     {
-        public ObservableCollection<string> AvailableTags { get; } = new();
+        public RangeObservableCollection<string> AvailableTags { get; } = new();
 
-        // Cache the full tag DTOs to instantly resolve TagName to TagId in memory
-        private List<TagHierarchyDto> _allTags = new();
+        // Fast O(1) lookup from Tag Name -> Tag Id built once during InitializeAsync.
+        private Dictionary<string, int> _tagIdsByName = new(StringComparer.OrdinalIgnoreCase);
 
         private string _tagName = string.Empty;
         public string TagName
@@ -27,8 +26,9 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _tagName, value))
                 {
-                    SaveCommand.NotifyCanExecuteChanged();
+                    ValidateTagSelection();
                     TriggerCompositeValidation();
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -41,105 +41,144 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _keyword, value))
                 {
+                    // Keywords can contain bank narration punctuation (e.g., "/", "-", "&"),
+                    // so ValidateText is used instead of ValidateTaxonomyName.
+                    var check = InputValidator.ValidateText(value, "Keyword", isRequired: true, minLength: 1, maxLength: 100, allowNewlines: false);
+                    if (!check.IsValid)
+                    {
+                        CancelPropertyValidation(nameof(Keyword));
+                        AddError(nameof(Keyword), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        ClearError(nameof(Keyword));
+                        TriggerCompositeValidation();
+                    }
+
                     SaveCommand.NotifyCanExecuteChanged();
-                    TriggerCompositeValidation();
                 }
             }
         }
 
         public TagRuleFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? tagRuleId = null)
-            : base(orchestrator, broker, tagRuleId) { }
+            : base(orchestrator, broker, tagRuleId)
+        {
+        }
 
         [RelayCommand]
         public async Task InitializeAsync()
         {
             try
             {
-                // Hydrate the master list of tags
-                _allTags = (await Orchestrator.GetAllTagsWithHierarchyAsync(ViewCts.Token)).ToList();
+                // Fetch Tags and (only in Update mode) existing TagRules concurrently.
+                var tagsTask = Orchestrator.GetAllTagsWithHierarchyAsync(ViewToken);
+                Task<IEnumerable<TagRuleHierarchyDto>>? rulesTask = IsUpdateMode
+                    ? Orchestrator.GetAllTagRulesWithHierarchyAsync(ViewToken)
+                    : null;
 
-                var allRules = await Orchestrator.GetAllTagRulesWithHierarchyAsync(ViewCts.Token);
-                var existing = allRules.FirstOrDefault(r => r.TagRuleId == ExcludeId);
+                if (rulesTask != null)
+                    await Task.WhenAll(tagsTask, rulesTask);
+                else
+                    await tagsTask;
+
+                var tagMap = tagsTask.Result
+                    .Where(t => !string.IsNullOrWhiteSpace(t.TagName))
+                    .GroupBy(t => t.TagName.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().TagId, StringComparer.OrdinalIgnoreCase);
+
+                var tagNames = tagMap.Keys
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var existing = rulesTask?.Result.FirstOrDefault(r => r.TagRuleId == ExcludeId);
 
                 RunOnUIThread(() =>
                 {
-                    AvailableTags.Clear();
-                    foreach (var t in _allTags) if (!string.IsNullOrEmpty(t.TagName)) AvailableTags.Add(t.TagName);
+                    _tagIdsByName = tagMap;
+                    AvailableTags.ReplaceAll(tagNames);
 
                     if (existing != null)
                     {
-                        // Bypass setters to avoid triggering validation on load
-                        _keyword = existing.Keyword ?? "";
-                        OnPropertyChanged(nameof(Keyword));
+                        // Bypass setters so Edit hydration does not trigger debounced composite validation.
+                        _keyword = existing.Keyword ?? string.Empty;
+                        _tagName = existing.TagName ?? string.Empty;
 
-                        _tagName = existing.TagName ?? "";
+                        OnPropertyChanged(nameof(Keyword));
                         OnPropertyChanged(nameof(TagName));
                     }
-                });
 
+                    SaveCommand.NotifyCanExecuteChanged();
+                });
             }
-            catch (OperationCanceledException) { /* Silently abort */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        // --- COMPOSITE VALIDATION ENGINE ---
+        // --- VALIDATION HELPERS ---
+
+        private void ValidateTagSelection()
+        {
+            if (string.IsNullOrWhiteSpace(TagName))
+            {
+                AddError(nameof(TagName), "Target Tag is required.");
+                return;
+            }
+
+            if (!_tagIdsByName.ContainsKey(TagName.Trim()))
+            {
+                AddError(nameof(TagName), "Please select an existing Tag from the list.");
+                return;
+            }
+
+            ClearError(nameof(TagName));
+        }
+
         private void TriggerCompositeValidation()
         {
-            // We can only validate the combination if both fields have values
             if (string.IsNullOrWhiteSpace(Keyword) || string.IsNullOrWhiteSpace(TagName))
             {
-                ClearError(nameof(Keyword));
+                CancelPropertyValidation(nameof(Keyword));
                 return;
             }
 
-            // Instantly resolve the TagName to the TagId using the in-memory cache
-            var targetTag = _allTags.FirstOrDefault(t => t.TagName != null && t.TagName.Equals(TagName.Trim(), StringComparison.OrdinalIgnoreCase));
-
-            if (targetTag == null)
+            if (!_tagIdsByName.TryGetValue(TagName.Trim(), out int targetTagId))
             {
-                // If the user typed a non-existent tag, we can't check composite uniqueness yet
-                ClearError(nameof(Keyword));
+                CancelPropertyValidation(nameof(Keyword));
                 return;
             }
 
+            // Normalize Keyword to UPPERCASE to match how TagService stores TagRules in SQLite.
             var props = new Dictionary<string, object>
             {
-                { "Keyword", Keyword.Trim() },
-                { "TagId", targetTag.TagId } // Validate against the actual foreign key
+                { "Keyword", Keyword.Trim().ToUpperInvariant() },
+                { "TagId", targetTagId }
             };
 
-            // Will check UNIQUE(Keyword, TagId) via the Orchestrator
-            ValidateUniqueCompositeAsync(DomainEntity.TagRule, props, nameof(Keyword), "This Keyword is already mapped to this exact Tag.");
+            ValidateUniqueCompositeAsync(
+                DomainEntity.TagRule,
+                props,
+                nameof(Keyword),
+                "This Keyword is already mapped to this exact Tag.");
         }
 
-        protected override bool CanSave() => !HasErrors && !string.IsNullOrWhiteSpace(Keyword) && !string.IsNullOrWhiteSpace(TagName);
+        // --- BASE CLASS OVERRIDES ---
+
+        protected override bool CanSave() =>
+            !string.IsNullOrWhiteSpace(Keyword) &&
+            !string.IsNullOrWhiteSpace(TagName) &&
+            _tagIdsByName.ContainsKey(TagName.Trim());
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
-            // Use the cached list to resolve the TagId
-            var targetTag = _allTags.FirstOrDefault(t => t.TagName != null && t.TagName.Equals(TagName.Trim(), StringComparison.OrdinalIgnoreCase));
-
-            if (targetTag == null)
-            {
+            if (!_tagIdsByName.TryGetValue(TagName.Trim(), out int targetTagId))
                 throw new InvalidOperationException("You must select a valid, existing Tag for this rule.");
-            }
 
-            var rule = new TagRule
-            {
-                Id = ExcludeId ?? 0,
-                Keyword = Keyword.Trim(),
-                TagId = targetTag.TagId,
-            };
+            var normalizedKeyword = Keyword.Trim();
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
-            {
-                await Orchestrator.UpdateTagRuleAsync(rule.Id, rule.Keyword, rule.TagId, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.TagRule, rule.Id));
-            }
+                await Orchestrator.UpdateTagRuleAsync(ExcludeId ?? 0, normalizedKeyword, targetTagId, ct);
             else
-            {
-                await Orchestrator.AddTagRuleAsync(rule.Keyword, rule.TagId, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.TagRule));
-            }
+                await Orchestrator.AddTagRuleAsync(normalizedKeyword, targetTagId, ct);
         }
     }
 }

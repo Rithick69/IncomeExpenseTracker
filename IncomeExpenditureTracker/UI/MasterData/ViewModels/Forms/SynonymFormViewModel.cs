@@ -1,22 +1,25 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class SynonymFormViewModel : FormViewModelBase
     {
-        // Unique list of category types derived from existing synonyms in the database
-        public ObservableCollection<string> AvailableCategoryTypes { get; } = new();
-        public ObservableCollection<string> AvailableFieldTypes { get; } = new();
+        private static readonly string[] DefaultCategories = { "METADATA", "TRANSACTION" };
+
+        // Preserves learned Priority during Update so editing a Synonym does not reset Priority to 0.
+        private int _existingPriority = 1;
+
+        public RangeObservableCollection<string> AvailableCategoryTypes { get; } = new();
+        public RangeObservableCollection<string> AvailableFieldTypes { get; } = new();
 
         private string _categoryTypeName = string.Empty;
         public string CategoryTypeName
@@ -26,7 +29,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _categoryTypeName, value))
                 {
-                    UpdateDependentFieldTypes();
+                    UpdateDependentFieldTypes(preserveExistingWithoutValidation: false);
                     TriggerCompositeValidation();
                     SaveCommand.NotifyCanExecuteChanged();
                 }
@@ -55,73 +58,84 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _synonymName, value))
                 {
-                    TriggerCompositeValidation();
+                    // Header synonyms can include bank punctuation (e.g., "A/C No.", "Dr/Cr"),
+                    // so ValidateText is used rather than ValidateTaxonomyName.
+                    var check = InputValidator.ValidateText(value, "Synonym Name", isRequired: true, minLength: 1, maxLength: 100, allowNewlines: false);
+                    if (!check.IsValid)
+                    {
+                        CancelPropertyValidation(nameof(SynonymName));
+                        AddError(nameof(SynonymName), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        ClearError(nameof(SynonymName));
+                        TriggerCompositeValidation();
+                    }
+
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
 
         public SynonymFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? synonymId = null)
-            : base(orchestrator, broker, synonymId) { }
+            : base(orchestrator, broker, synonymId)
+        {
+        }
 
         [RelayCommand]
         public async Task InitializeAsync()
         {
             try
             {
-                var allSynonyms = await Orchestrator.GetAllSynonymsWithHierarchyAsync(ViewCts.Token);
-                var existing = allSynonyms.FirstOrDefault(s => s.SynonymsId == ExcludeId);
+                // In Create mode we don't need a full-table scan: Category types are fixed domain groups.
+                // Only query the existing record when opening in Update mode.
+                SynonymsHierarchyDto? existing = null;
+                var categorySet = new HashSet<string>(DefaultCategories, StringComparer.OrdinalIgnoreCase);
+
+                if (IsUpdateMode)
+                {
+                    var allSynonyms = await Orchestrator.GetAllSynonymsWithHierarchyAsync(ViewToken);
+                    existing = allSynonyms.FirstOrDefault(s => s.SynonymsId == ExcludeId);
+
+                    foreach (var cat in allSynonyms.Where(s => !string.IsNullOrWhiteSpace(s.CategoryName)).Select(s => s.CategoryName!))
+                        categorySet.Add(cat.Trim());
+                }
+
+                var orderedCategories = categorySet.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
 
                 RunOnUIThread(() =>
                 {
-                    // 1. Filter out empty values, select the specific property, and extract unique values
-                    var uniqueCategories = allSynonyms
-                        .Where(c => !string.IsNullOrEmpty(c.CategoryName))
-                        .Select(c => c.CategoryName)
-                        .Distinct();
-
-                    var uniqueFieldTypes = allSynonyms
-                        .Where(f => !string.IsNullOrEmpty(f.FieldType))
-                        .Select(f => f.FieldType)
-                        .Distinct();
-
-                    // 2. Clear and populate the ObservableCollections
-                    AvailableCategoryTypes.Clear();
-                    foreach (var c in uniqueCategories)
-                    {
-                        AvailableCategoryTypes.Add(c);
-                    }
-
-                    AvailableFieldTypes.Clear();
-                    foreach (var f in uniqueFieldTypes)
-                    {
-                        AvailableFieldTypes.Add(f);
-                    }
+                    AvailableCategoryTypes.ReplaceAll(orderedCategories);
 
                     if (existing != null)
                     {
-                        // Bypass setters to avoid triggering validation on load
-                        _synonymName = existing.SynonymName ?? "";
+                        _existingPriority = existing.Priority;
+
+                        // Assign backing fields directly so Edit hydration never triggers debounced DB validation.
+                        _synonymName = existing.SynonymName ?? string.Empty;
+                        _categoryTypeName = existing.CategoryName ?? string.Empty;
+                        _fieldType = existing.FieldType ?? string.Empty;
+
                         OnPropertyChanged(nameof(SynonymName));
-
-                        _fieldType = existing.FieldType ?? "";
-                        OnPropertyChanged(nameof(FieldType));
-
-                        _categoryTypeName = existing.CategoryName ?? "";
                         OnPropertyChanged(nameof(CategoryTypeName));
 
-                        UpdateDependentFieldTypes();
+                        UpdateDependentFieldTypes(preserveExistingWithoutValidation: true);
+                        OnPropertyChanged(nameof(FieldType));
                     }
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 });
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
         private void TriggerCompositeValidation()
         {
-            if (string.IsNullOrWhiteSpace(SynonymName) || string.IsNullOrWhiteSpace(FieldType) || string.IsNullOrWhiteSpace(CategoryTypeName))
+            if (string.IsNullOrWhiteSpace(SynonymName) ||
+                string.IsNullOrWhiteSpace(FieldType) ||
+                string.IsNullOrWhiteSpace(CategoryTypeName))
             {
-                ClearError(nameof(SynonymName));
+                CancelPropertyValidation(nameof(SynonymName));
                 return;
             }
 
@@ -129,82 +143,73 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 { "Synonym", SynonymName.Trim() },
                 { "FieldType", FieldType.Trim() },
-                { "Category", CategoryTypeName.Trim()}
+                { "Category", CategoryTypeName.Trim().ToUpperInvariant() }
             };
 
-            ValidateUniqueCompositeAsync(DomainEntity.Synonym, props, nameof(SynonymName), "This exact Synonym, Field Type and Category Type combination already exists.");
+            ValidateUniqueCompositeAsync(
+                DomainEntity.Synonym,
+                props,
+                nameof(SynonymName),
+                "This exact Synonym, Field Type, and Category Type combination already exists.");
         }
 
-        private void UpdateDependentFieldTypes()
+        private void UpdateDependentFieldTypes(bool preserveExistingWithoutValidation)
         {
             RunOnUIThread(() =>
             {
-                // Cache the current FieldType because clearing the ObservableCollection
-                // will cause TwoWay bindings (like in a ComboBox) to reset FieldType to null/empty.
-                var currentFieldType = FieldType;
+                // Preserve current selection before replacing ItemsSource (ComboBox TwoWay binding may clear it).
+                var currentFieldType = _fieldType;
+                var nextFields = new List<string>();
 
-                AvailableFieldTypes.Clear();
-
-                if (CategoryTypeName == "METADATA")
+                if (string.Equals(_categoryTypeName, "METADATA", StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var field in Enum.GetNames(typeof(MetadataField)))
-                    {
-                        AvailableFieldTypes.Add(field);
-                    }
+                    nextFields.AddRange(Enum.GetNames(typeof(MetadataField)));
                 }
-                else if (CategoryTypeName == "TRANSACTION")
+                else if (string.Equals(_categoryTypeName, "TRANSACTION", StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var field in Enum.GetNames(typeof(TransactionColumnField)))
-                    {
-                        AvailableFieldTypes.Add(field);
-                    }
+                    nextFields.AddRange(Enum.GetNames(typeof(TransactionColumnField)));
                 }
 
-                // Safety Reset: If the user had "ACCOUNT_NUMBER" selected, but then switched
-                // the category to "TRANSACTION", we must clear the FieldType because
-                // "ACCOUNT_NUMBER" is no longer a valid option.
-                if (!string.IsNullOrEmpty(currentFieldType))
+                AvailableFieldTypes.ReplaceAll(nextFields);
+
+                var resolvedField = !string.IsNullOrEmpty(currentFieldType) &&
+                                    nextFields.Contains(currentFieldType, StringComparer.OrdinalIgnoreCase)
+                    ? nextFields.First(f => f.Equals(currentFieldType, StringComparison.OrdinalIgnoreCase))
+                    : string.Empty;
+
+                if (preserveExistingWithoutValidation)
                 {
-                    if (AvailableFieldTypes.Contains(currentFieldType))
-                    {
-                        FieldType = currentFieldType;
-                    }
-                    else
-                    {
-                        FieldType = string.Empty;
-                    }
+                    _fieldType = resolvedField;
+                    OnPropertyChanged(nameof(FieldType));
                 }
                 else
                 {
-                    FieldType = string.Empty;
+                    FieldType = resolvedField;
                 }
             });
         }
 
-        protected override bool CanSave()
-            => !HasErrors && !string.IsNullOrWhiteSpace(SynonymName) && !string.IsNullOrWhiteSpace(FieldType) && !string.IsNullOrWhiteSpace(CategoryTypeName);
+        protected override bool CanSave() =>
+            !string.IsNullOrWhiteSpace(SynonymName) &&
+            !string.IsNullOrWhiteSpace(FieldType) &&
+            !string.IsNullOrWhiteSpace(CategoryTypeName);
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
-
             var synonym = new Synonyms
             {
                 Id = ExcludeId ?? 0,
                 Synonym = SynonymName.Trim(),
                 FieldType = FieldType.Trim(),
-                Category = CategoryTypeName
+                Category = CategoryTypeName.Trim().ToUpperInvariant(),
+                Priority = _existingPriority
             };
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
-            {
                 await Orchestrator.UpdateSynonymAsync(synonym, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.Synonym, synonym.Id));
-            }
             else
-            {
                 await Orchestrator.AddSynonymAsync(synonym, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.Synonym));
-            }
         }
     }
 }

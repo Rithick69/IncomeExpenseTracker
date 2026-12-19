@@ -2,11 +2,11 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
@@ -14,6 +14,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
     {
         private string _name = string.Empty;
         private string _country = string.Empty;
+
         public string Name
         {
             get => _name;
@@ -21,8 +22,16 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _name, value))
                 {
-                    // Utilize the base class debounce engine
-                    ValidateUniqueAsync(DomainEntity.Entity, "Name", value, "This Entity name already exists.");
+                    var check = InputValidator.ValidateTaxonomyName(value, "Institution Name", isRequired: true, maxLength: 60);
+                    if (!check.IsValid)
+                    {
+                        CancelPropertyValidation(nameof(Name));
+                        AddError(nameof(Name), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        ValidateUniqueAsync(DomainEntity.Entity, nameof(Name), check.Value, "This Institution name already exists.");
+                    }
 
                     SaveCommand.NotifyCanExecuteChanged();
                 }
@@ -36,55 +45,79 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _country, value))
                 {
+                    var check = InputValidator.ValidateTaxonomyName(value, "Country", isRequired: false, maxLength: 60);
+                    if (!check.IsValid) AddError(nameof(Country), check.ErrorMessage!);
+                    else ClearError(nameof(Country));
+
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
 
-        // Pass dependencies to base
         public EntityFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? entityId = null)
-            : base(orchestrator, broker, entityId) { }
+            : base(orchestrator, broker, entityId)
+        {
+        }
 
         [RelayCommand]
         public async Task InitializeAsync()
         {
+            if (!IsUpdateMode) return;
+
             try
             {
-                if (IsUpdateMode)
+                var allEntities = await Orchestrator.GetAllEntitiesAsync(ViewToken);
+                var existing = allEntities.FirstOrDefault(e => e.Id == ExcludeId);
+
+                if (existing != null)
                 {
-                    // Fetch the existing record
-                    var allEntities = await Orchestrator.GetAllEntitiesAsync(ViewCts.Token);
-                    var existing = allEntities.FirstOrDefault(e => e.Id == ExcludeId);
-
-                    if (existing != null)
+                    RunOnUIThread(() =>
                     {
-                        // Set the backing field directly to bypass the debounced uniqueness check on load
-                        _name = existing.Name ?? "";
-                        OnPropertyChanged(nameof(Name));
+                        // Populate backing fields directly to avoid triggering validation on initial hydration.
+                        _name = existing.Name ?? string.Empty;
+                        _country = existing.Country ?? string.Empty;
 
-                        _country = existing.Country ?? "";
+                        OnPropertyChanged(nameof(Name));
                         OnPropertyChanged(nameof(Country));
-                    }
+                        SaveCommand.NotifyCanExecuteChanged();
+                    });
                 }
             }
-            catch (OperationCanceledException) { /* Silently abort if user closes modal instantly */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        protected override bool CanSave() => !HasErrors && !string.IsNullOrWhiteSpace(Name);
+        protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
-            var entity = new Entity { Id = ExcludeId ?? 0, Name = Name.Trim(), Country = Country.Trim() };
+            var trimmedName = Name.Trim();
+            var trimmedCountry = string.IsNullOrWhiteSpace(Country) ? string.Empty : Country.Trim();
 
             if (IsUpdateMode)
             {
+                var entity = new Entity
+                {
+                    Id = ExcludeId ?? 0,
+                    Name = trimmedName,
+                    Country = trimmedCountry
+                };
                 await Orchestrator.UpdateEntityAsync(entity, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.Entity, entity.Id));
             }
             else
             {
-                await Orchestrator.GetOrCreateEntityAsync(entity.Name, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.Entity));
+                // GetOrCreateEntityAsync only accepts Name; if the user supplied a Country,
+                // persist it immediately so it is not silently discarded on Create.
+                int newEntityId = await Orchestrator.GetOrCreateEntityAsync(trimmedName, ct);
+
+                if (!string.IsNullOrEmpty(trimmedCountry))
+                {
+                    await Orchestrator.UpdateEntityAsync(new Entity
+                    {
+                        Id = newEntityId,
+                        Name = trimmedName,
+                        Country = trimmedCountry
+                    }, ct);
+                }
             }
         }
     }

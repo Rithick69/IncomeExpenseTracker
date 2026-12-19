@@ -2,11 +2,11 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
@@ -20,56 +20,72 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _name, value))
                 {
-                    // Utilize the base class debounce engine
-                    ValidateUniqueAsync(DomainEntity.Category, "Name", value, "This Category name already exists.");
+                    // 1. Run instant client-side validation (length, control chars, disallowed symbols)
+                    // before hitting SQLite with a debounced uniqueness query.
+                    var check = InputValidator.ValidateTaxonomyName(value, "Category Name", isRequired: true, maxLength: 60);
+                    if (!check.IsValid)
+                    {
+                        // Cancel any in-flight DB check from an earlier keystroke so stale results cannot overwrite this error.
+                        CancelPropertyValidation(nameof(Name));
+                        AddError(nameof(Name), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        // 2. Debounced server-side uniqueness check (base class disables Save while validating).
+                        ValidateUniqueAsync(DomainEntity.Category, nameof(Name), check.Value, "This Category name already exists.");
+                    }
 
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
 
-        // Pass dependencies to base
         public CategoryFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? categoryId = null)
-            : base(orchestrator, broker, categoryId) { }
+            : base(orchestrator, broker, categoryId)
+        {
+        }
 
         [RelayCommand]
         public async Task InitializeAsync()
         {
+            if (!IsUpdateMode) return;
+
             try
             {
-                if (IsUpdateMode)
-                {
-                    // Fetch the existing record
-                    var allCategories = await Orchestrator.GetAllCategoriesAsync(ViewCts.Token);
-                    var existing = allCategories.FirstOrDefault(c => c.Id == ExcludeId);
+                // Use ViewToken (captured safely in FormViewModelBase) so closing the modal aborts cleanly.
+                var allCategories = await Orchestrator.GetAllCategoriesAsync(ViewToken);
+                var existing = allCategories.FirstOrDefault(c => c.Id == ExcludeId);
 
-                    if (existing != null)
+                if (existing != null)
+                {
+                    RunOnUIThread(() =>
                     {
-                        // Set the backing field directly to bypass the debounced uniqueness check on load
-                        _name = existing.Name ?? "";
+                        // Assign backing field directly so loading existing data does not trigger debounced validation.
+                        _name = existing.Name ?? string.Empty;
                         OnPropertyChanged(nameof(Name));
-                    }
+                        SaveCommand.NotifyCanExecuteChanged();
+                    });
                 }
             }
-            catch (OperationCanceledException) { /* Silently abort if user closes modal instantly */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        protected override bool CanSave() => !HasErrors && !string.IsNullOrWhiteSpace(Name);
+        // Base class CanExecuteSave() already enforces !IsSaving && !IsValidating && !HasErrors.
+        protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
-            var category = new Category { Id = ExcludeId ?? 0, Name = Name.Trim() };
+            var category = new Category
+            {
+                Id = ExcludeId ?? 0,
+                Name = Name.Trim()
+            };
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
-            {
                 await Orchestrator.UpdateCategoryAsync(category, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.Category, category.Id));
-            }
             else
-            {
                 await Orchestrator.GetOrCreateCategoryAsync(category.Name, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.Category));
-            }
         }
     }
 }

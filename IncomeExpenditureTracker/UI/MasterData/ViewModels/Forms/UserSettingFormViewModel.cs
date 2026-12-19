@@ -7,14 +7,18 @@ using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class UserSettingFormViewModel : FormViewModelBase
     {
-        [ObservableProperty] private string _settingKey = string.Empty;
-        private string _settingValue = string.Empty;
+        private readonly int? _settingKeyHash;
+        private readonly string? _explicitSettingKey;
 
+        [ObservableProperty] private string _settingKey = string.Empty;
+
+        private string _settingValue = string.Empty;
         public string SettingValue
         {
             get => _settingValue;
@@ -22,19 +26,31 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _settingValue, value))
                 {
-                    // Tell the UI to re-evaluate the Save button state on every keystroke
-                    SaveCommand.NotifyCanExecuteChanged(); // Not using the Base engine, Value doesn't require uniqueness check
+                    var check = InputValidator.ValidateText(value, "Setting Value", isRequired: true, minLength: 1, maxLength: 200, allowNewlines: false);
+                    if (!check.IsValid) AddError(nameof(SettingValue), check.ErrorMessage!);
+                    else ClearError(nameof(SettingValue));
+
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
 
-        private int? _settingKeyHash;
-
-        // Pass dependencies to base
+        /// <summary>
+        /// Existing constructor retained for compatibility with ShowEntityFormModalMessage(int? id).
+        /// </summary>
         public UserSettingFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? settingKeyHash = null)
             : base(orchestrator, broker, null)
         {
             _settingKeyHash = settingKeyHash;
+        }
+
+        /// <summary>
+        /// Direct key-based constructor (avoids GetHashCode lookup when modal routing passes SettingKey directly).
+        /// </summary>
+        public UserSettingFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, string settingKey)
+            : base(orchestrator, broker, null)
+        {
+            _explicitSettingKey = settingKey;
         }
 
         [RelayCommand]
@@ -42,32 +58,43 @@ namespace IncomeExpenditureTracker.UI.MasterData
         {
             try
             {
+                UserSetting? existing = null;
 
-                // Fetch the existing record
-                var allSettings = await Orchestrator.GetAllSettingsAsync(ViewCts.Token);
-                var existing = _settingKeyHash.HasValue
-                    ? allSettings.FirstOrDefault(c => c.SettingKey != null && c.SettingKey.GetHashCode() == _settingKeyHash.Value)
-                    : null;
+                if (!string.IsNullOrWhiteSpace(_explicitSettingKey))
+                {
+                    var value = await Orchestrator.GetUserSettingsAsync(_explicitSettingKey, ViewToken);
+                    existing = new UserSetting { SettingKey = _explicitSettingKey, SettingValue = value ?? string.Empty };
+                }
+                else if (_settingKeyHash.HasValue)
+                {
+                    var allSettings = await Orchestrator.GetAllSettingsAsync(ViewToken);
+                    existing = allSettings.FirstOrDefault(c =>
+                        c.SettingKey != null &&
+                        c.SettingKey.GetHashCode() == _settingKeyHash.Value);
+                }
 
                 if (existing != null)
                 {
-                    SettingKey = existing.SettingKey;
-                    // Set the backing field directly to bypass the debounced uniqueness check on load
-                    _settingValue = existing.SettingValue ?? "";
-                    OnPropertyChanged(nameof(SettingValue));
+                    RunOnUIThread(() =>
+                    {
+                        SettingKey = existing.SettingKey;
+                        _settingValue = existing.SettingValue ?? string.Empty;
+                        OnPropertyChanged(nameof(SettingValue));
+                        SaveCommand.NotifyCanExecuteChanged();
+                    });
                 }
-
             }
-            catch (OperationCanceledException) { /* Silently abort if user closes modal instantly */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        protected override bool CanSave() => !HasErrors && !string.IsNullOrWhiteSpace(SettingValue);
+        protected override bool CanSave() =>
+            !string.IsNullOrWhiteSpace(SettingKey) &&
+            !string.IsNullOrWhiteSpace(SettingValue);
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
+            // MasterDataOrchestrator.SetUserSettingAsync already broadcasts EntityUpdatedMessage.
             await Orchestrator.SetUserSettingAsync(SettingKey, SettingValue.Trim(), ct);
-            Broker.Send(new EntityUpdatedMessage(DomainEntity.UserSetting, null, SettingKey));
-
         }
     }
 }

@@ -1,76 +1,25 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class TagFormViewModel : FormViewModelBase
     {
-        // UI Bindings for Dropdowns
-        public ObservableCollection<string> AvailableCategories { get; } = new();
-        public ObservableCollection<string> AvailableSubCategories { get; } = new();
+        // RangeObservableCollection emits a single Reset instead of item-by-item Add notifications.
+        public RangeObservableCollection<string> AvailableCategories { get; } = new();
+        public RangeObservableCollection<string> AvailableSubCategories { get; } = new();
 
-        // In-memory master lists for filtering
+        // In-memory snapshots populated during InitializeAsync for instant dependent dropdown filtering.
         private List<Category> _allCategories = new();
         private List<SubCategory> _allSubCategories = new();
-
-        private string _subCategoryName = string.Empty;
-        public string SubCategoryName
-        {
-            get => _subCategoryName;
-            set
-            {
-                if (SetProperty(ref _subCategoryName, value))
-                {
-                    // 1. Hierarchy Validation
-                    if (!string.IsNullOrWhiteSpace(CategoryName) && string.IsNullOrWhiteSpace(value))
-                    {
-                        AddError(nameof(SubCategoryName), "Sub-Category is required when a Category is selected.");
-                    }
-                    else
-                    {
-                        ClearError(nameof(SubCategoryName));
-                    }
-                    // Re-evaluate the Save button state when the user types
-                    SaveCommand.NotifyCanExecuteChanged();
-                }
-            }
-        }
-
-        // Reactive Category Property
-        private string _categoryName = string.Empty;
-        public string CategoryName
-        {
-            get => _categoryName;
-            set
-            {
-                if (SetProperty(ref _categoryName, value))
-                {
-                    UpdateDependentSubCategories();
-
-                    // 1. Hierarchy Validation
-                    if (!string.IsNullOrWhiteSpace(value) && string.IsNullOrWhiteSpace(SubCategoryName))
-                    {
-                        AddError(nameof(SubCategoryName), "Sub-Category is required when a Category is selected.");
-                    }
-                    else
-                    {
-                        ClearError(nameof(SubCategoryName));
-                    }
-
-                    // Re-evaluate the Save button state when the user types
-                    SaveCommand.NotifyCanExecuteChanged();
-                }
-            }
-        }
 
         private string _name = string.Empty;
         public string Name
@@ -80,101 +29,179 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _name, value))
                 {
-                    // Immediately tell the Save button to re-evaluate when typing
+                    var check = InputValidator.ValidateTaxonomyName(value, "Tag Name", isRequired: true, maxLength: 60);
+                    if (!check.IsValid)
+                    {
+                        CancelPropertyValidation(nameof(Name));
+                        AddError(nameof(Name), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        ValidateUniqueAsync(DomainEntity.Tag, nameof(Name), check.Value, "This Tag name already exists.");
+                    }
+
                     SaveCommand.NotifyCanExecuteChanged();
-                    ValidateUniqueAsync(DomainEntity.Tag, "Name", value, "This Tag name already exists.");
+                }
+            }
+        }
+
+        private string _categoryName = string.Empty;
+        public string CategoryName
+        {
+            get => _categoryName;
+            set
+            {
+                if (SetProperty(ref _categoryName, value))
+                {
+                    var check = InputValidator.ValidateTaxonomyName(value, "Category", isRequired: false, maxLength: 60);
+                    if (!check.IsValid) AddError(nameof(CategoryName), check.ErrorMessage!);
+                    else ClearError(nameof(CategoryName));
+
+                    UpdateDependentSubCategories();
+                    ValidateSubCategoryAndHierarchy();
+                    SaveCommand.NotifyCanExecuteChanged();
+                }
+            }
+        }
+
+        private string _subCategoryName = string.Empty;
+        public string SubCategoryName
+        {
+            get => _subCategoryName;
+            set
+            {
+                if (SetProperty(ref _subCategoryName, value))
+                {
+                    ValidateSubCategoryAndHierarchy();
+                    SaveCommand.NotifyCanExecuteChanged();
                 }
             }
         }
 
         public TagFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? tagId = null)
-            : base(orchestrator, broker, tagId) { }
+            : base(orchestrator, broker, tagId)
+        {
+        }
 
         [RelayCommand]
         public async Task InitializeAsync()
         {
             try
             {
-                // Hydrate master lists
-                _allCategories = (await Orchestrator.GetAllCategoriesAsync(ViewCts.Token)).ToList();
-                _allSubCategories = (await Orchestrator.GetAllSubCategoriesAsync(ViewCts.Token)).ToList();
+                // Run master lookups and (only in Update mode) existing Tag fetch concurrently.
+                var categoriesTask = Orchestrator.GetAllCategoriesAsync(ViewToken);
+                var subCategoriesTask = Orchestrator.GetAllSubCategoriesAsync(ViewToken);
+                Task<List<Tag>>? tagsTask = IsUpdateMode
+                    ? Orchestrator.GetAllTagsAsync(ViewToken)
+                    : null;
 
-                var allTags = IsUpdateMode ? await Orchestrator.GetAllTagsAsync(ViewCts.Token) : null;
-                var existing = allTags?.FirstOrDefault(t => t.Id == ExcludeId);
+                if (tagsTask != null)
+                    await Task.WhenAll(categoriesTask, subCategoriesTask, tagsTask);
+                else
+                    await Task.WhenAll(categoriesTask, subCategoriesTask);
+
+                var categories = categoriesTask.Result;
+                var subCategories = subCategoriesTask.Result;
+                var existing = tagsTask?.Result.FirstOrDefault(t => t.Id == ExcludeId);
+
+                var categoryNames = categories
+                    .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+                    .Select(c => c.Name)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
 
                 RunOnUIThread(() =>
                 {
-                    AvailableCategories.Clear();
-                    foreach (var c in _allCategories) if (!string.IsNullOrEmpty(c.Name)) AvailableCategories.Add(c.Name);
-
-                    // Initially populate subcategories (will be filtered if update mode sets a category)
-                    UpdateDependentSubCategories();
+                    _allCategories = categories;
+                    _allSubCategories = subCategories;
+                    AvailableCategories.ReplaceAll(categoryNames);
 
                     if (existing != null)
                     {
-                        Name = existing.Name ?? ""; // This will trigger the OnPropertyChanged for Name
+                        // Assign backing fields directly so Edit hydration never triggers debounced DB validation.
+                        _name = existing.Name ?? string.Empty;
 
                         if (existing.SubCategoryId.HasValue && existing.SubCategoryId > 0)
                         {
-                            var subCat = _allSubCategories.FirstOrDefault(s => s.Id == existing.SubCategoryId);
+                            var subCat = _allSubCategories.FirstOrDefault(s => s.Id == existing.SubCategoryId.Value);
                             if (subCat != null)
                             {
                                 var cat = _allCategories.FirstOrDefault(c => c.Id == subCat.CategoryId);
-                                CategoryName = cat?.Name ?? "";
-                                SubCategoryName = subCat.Name ?? "";
+                                _categoryName = cat?.Name ?? string.Empty;
+                                _subCategoryName = subCat.Name ?? string.Empty;
                             }
                         }
+
+                        OnPropertyChanged(nameof(Name));
+                        OnPropertyChanged(nameof(CategoryName));
+                        OnPropertyChanged(nameof(SubCategoryName));
                     }
+
+                    UpdateDependentSubCategories();
+                    SaveCommand.NotifyCanExecuteChanged();
                 });
             }
-            catch (OperationCanceledException) { /* Silently abort */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        // --- DEPENDENT DROPDOWN LOGIC ---
+        // --- DEPENDENT DROPDOWN & HIERARCHY VALIDATION ---
+
         private void UpdateDependentSubCategories()
         {
-            AvailableSubCategories.Clear();
+            IEnumerable<string> matchingNames;
 
             if (string.IsNullOrWhiteSpace(CategoryName))
             {
-                // Only show subcategories that are NOT assigned to any parent category
-                foreach (var s in _allSubCategories.Where(sub => sub.CategoryId == null || sub.CategoryId == 0))
-                {
-                    if (!string.IsNullOrEmpty(s.Name)) AvailableSubCategories.Add(s.Name);
-                }
+                // When no Category is selected, offer unattached (floating) SubCategories.
+                matchingNames = _allSubCategories
+                    .Where(sub => !sub.CategoryId.HasValue || sub.CategoryId.Value == 0)
+                    .Select(sub => sub.Name);
             }
-
-            // Find the ID of the selected category
-            var selectedCat = _allCategories.FirstOrDefault(c => c.Name != null && c.Name.Equals(CategoryName, StringComparison.OrdinalIgnoreCase));
-
-            if (selectedCat != null)
+            else
             {
-                // Only show subcategories belonging to this category
-                foreach (var s in _allSubCategories.Where(sub => sub.CategoryId == selectedCat.Id))
-                {
-                    if (!string.IsNullOrEmpty(s.Name)) AvailableSubCategories.Add(s.Name);
-                }
+                var trimmedCat = CategoryName.Trim();
+                var selectedCat = _allCategories.FirstOrDefault(c =>
+                    !string.IsNullOrWhiteSpace(c.Name) &&
+                    c.Name.Trim().Equals(trimmedCat, StringComparison.OrdinalIgnoreCase));
+
+                // If the user typed a brand-new Category name, available subcategories stay empty.
+                matchingNames = selectedCat != null
+                    ? _allSubCategories.Where(sub => sub.CategoryId == selectedCat.Id).Select(sub => sub.Name)
+                    : Enumerable.Empty<string>();
             }
-            // If selectedCat is null (user typed a brand new category), AvailableSubCategories stays naturally empty.
+
+            AvailableSubCategories.ReplaceAll(matchingNames
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+        }
+
+        private void ValidateSubCategoryAndHierarchy()
+        {
+            // Hierarchy rule: a Tag cannot point to a Category directly without a SubCategory bridge.
+            if (!string.IsNullOrWhiteSpace(CategoryName) && string.IsNullOrWhiteSpace(SubCategoryName))
+            {
+                AddError(nameof(SubCategoryName), "Sub-Category is required when a Category is selected.");
+                return;
+            }
+
+            var check = InputValidator.ValidateTaxonomyName(SubCategoryName, "Sub-Category", isRequired: false, maxLength: 60);
+            if (!check.IsValid) AddError(nameof(SubCategoryName), check.ErrorMessage!);
+            else ClearError(nameof(SubCategoryName));
         }
 
         // --- BASE CLASS OVERRIDES ---
+
         protected override bool CanSave()
         {
-            // 1. Block if base errors exist or Name is empty
-            if (HasErrors || string.IsNullOrWhiteSpace(Name))
+            if (string.IsNullOrWhiteSpace(Name))
                 return false;
 
-            // 2. THE HIERARCHY RULE: If Category is provided, Sub-Category is strictly required.
+            // Block saving if Category is set without a SubCategory.
             bool hasCategory = !string.IsNullOrWhiteSpace(CategoryName);
             bool hasSubCategory = !string.IsNullOrWhiteSpace(SubCategoryName);
-
-            if (hasCategory && !hasSubCategory)
-            {
-                return false; // Disables the Save button
-            }
-
-            return true; // Allows save (handles fully empty, fully populated, or Sub-Category only)
+            return !(hasCategory && !hasSubCategory);
         }
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
@@ -182,7 +209,6 @@ namespace IncomeExpenditureTracker.UI.MasterData
             int? categoryId = null;
             if (!string.IsNullOrWhiteSpace(CategoryName))
             {
-                // FIXED: Assign the result to the variable
                 categoryId = await Orchestrator.GetOrCreateCategoryAsync(CategoryName.Trim(), ct);
             }
 
@@ -192,23 +218,13 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 subId = await Orchestrator.GetOrCreateSubCategoryAsync(SubCategoryName.Trim(), categoryId, ct);
             }
 
-            var tag = new Tag
-            {
-                Id = ExcludeId ?? 0,
-                Name = Name.Trim(),
-                SubCategoryId = subId
-            };
+            var trimmedName = Name.Trim();
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
-            {
-                await Orchestrator.UpdateTagAsync(tag.Id, tag.Name, tag.SubCategoryId, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.Tag, tag.Id));
-            }
+                await Orchestrator.UpdateTagAsync(ExcludeId ?? 0, trimmedName, subId, ct);
             else
-            {
-                await Orchestrator.GetOrCreateTagAsync(tag.Name, tag.SubCategoryId, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.Tag));
-            }
+                await Orchestrator.GetOrCreateTagAsync(trimmedName, subId, ct);
         }
     }
 }

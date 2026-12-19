@@ -2,18 +2,19 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using IncomeExpenditureTracker.Models;
 using IncomeExpenditureTracker.Services.Messaging;
 using IncomeExpenditureTracker.Services.Orchestration;
+using IncomeExpenditureTracker.UI.Shared;
 
 namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class PayeeFormViewModel : FormViewModelBase
     {
         private string _name = string.Empty;
-        private bool _defaultIncomeSource = false;
+        private bool _defaultIncomeSource;
+
         public string Name
         {
             get => _name;
@@ -21,8 +22,20 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _name, value))
                 {
-                    // Utilize the base class debounce engine
-                    ValidateUniqueAsync(DomainEntity.Payee, "Name", value, "This Payee name already exists.");
+                    // 1. Fast client-side check before scheduling a SQLite uniqueness query.
+                    var check = InputValidator.ValidateTaxonomyName(value, "Payee Name", isRequired: true, maxLength: 60);
+                    if (!check.IsValid)
+                    {
+                        // Cancel any in-flight DB check from a previous keystroke so stale results cannot clear this error.
+                        CancelPropertyValidation(nameof(Name));
+                        AddError(nameof(Name), check.ErrorMessage!);
+                    }
+                    else
+                    {
+                        // 2. Debounced server-side uniqueness check (FormViewModelBase locks Save while validating).
+                        ValidateUniqueAsync(DomainEntity.Payee, nameof(Name), check.Value, "This Payee name already exists.");
+                    }
+
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
@@ -40,50 +53,55 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
         }
 
-        // Pass dependencies to base
         public PayeeFormViewModel(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? payeeId = null)
-            : base(orchestrator, broker, payeeId) { }
+            : base(orchestrator, broker, payeeId)
+        {
+        }
 
         [RelayCommand]
         public async Task InitializeAsync()
         {
+            if (!IsUpdateMode) return;
+
             try
             {
-                if (IsUpdateMode)
+                var allPayees = await Orchestrator.GetAllPayeesAsync(ViewToken);
+                var existing = allPayees.FirstOrDefault(p => p.Id == ExcludeId);
+
+                if (existing != null)
                 {
-                    // Fetch the existing record
-                    var allPayees = await Orchestrator.GetAllPayeesAsync(ViewCts.Token);
-                    var existing = allPayees.FirstOrDefault(p => p.Id == ExcludeId);
-
-                    if (existing != null)
+                    RunOnUIThread(() =>
                     {
-                        // Set the backing field directly to bypass the debounced uniqueness check on load
-                        _name = existing.Name ?? "";
-                        OnPropertyChanged(nameof(Name));
+                        // Set backing fields directly so opening Edit mode does not trigger debounced DB validation.
+                        _name = existing.Name ?? string.Empty;
+                        _defaultIncomeSource = existing.IsDefaultIncomeSource;
 
-                        DefaultIncomeSource = existing.IsDefaultIncomeSource;
-                    }
+                        OnPropertyChanged(nameof(Name));
+                        OnPropertyChanged(nameof(DefaultIncomeSource));
+                        SaveCommand.NotifyCanExecuteChanged();
+                    });
                 }
             }
-            catch (OperationCanceledException) { /* Silently abort if user closes modal instantly */ }
+            catch (OperationCanceledException) { /* Modal closed during init */ }
         }
 
-        protected override bool CanSave() => !HasErrors && !string.IsNullOrWhiteSpace(Name);
+        // Base class CanExecuteSave() already enforces !IsSaving && !IsValidating && !HasErrors.
+        protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);
 
         protected override async Task ExecuteSaveAsync(CancellationToken ct)
         {
-            var payee = new Payee { Id = ExcludeId ?? 0, Name = Name.Trim(), IsDefaultIncomeSource = DefaultIncomeSource };
+            var payee = new Payee
+            {
+                Id = ExcludeId ?? 0,
+                Name = Name.Trim(),
+                IsDefaultIncomeSource = DefaultIncomeSource
+            };
 
+            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
-            {
                 await Orchestrator.UpdatePayeeAsync(payee, ct);
-                Broker.Send(new EntityUpdatedMessage(DomainEntity.Payee, payee.Id));
-            }
             else
-            {
                 await Orchestrator.CreatePayeeAsync(payee, ct);
-                Broker.Send(new EntitySavedMessage(DomainEntity.Payee));
-            }
         }
     }
 }
