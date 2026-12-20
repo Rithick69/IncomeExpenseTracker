@@ -329,17 +329,32 @@ public partial class StagingReviewModalViewModel : ViewModelBase
 
             if (needsTaxonomyLookup)
             {
-                var tagsTask = _masterDataOrchestrator.GetAllTagsAsync();
-                var payeesTask = _masterDataOrchestrator.GetAllPayeesAsync();
+                var neededTagNames = editRows.Select(r => r.NewTag)
+                    .Concat(splitRows.SelectMany(r => r.SplitPreviewLines!.Select(p => p.RawTagName)))
+                    .Concat(transferRows.Select(r => string.IsNullOrWhiteSpace(r.NewTag) ? "Transfer" : r.NewTag))
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Select(n => n!.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var neededPayeeNames = editRows.Select(r => r.NewPayee)
+                    .Concat(splitRows.SelectMany(r => r.SplitPreviewLines!.Select(p => p.RawPayeeName)))
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Select(n => n!.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var tagsTask = neededTagNames.Count > 0
+                    ? _masterDataOrchestrator.GetTagIdsByNamesAsync(neededTagNames)
+                    : Task.FromResult(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+
+                var payeesTask = neededPayeeNames.Count > 0
+                    ? _masterDataOrchestrator.GetPayeeIdsByNamesAsync(neededPayeeNames)
+                    : Task.FromResult(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+
                 await Task.WhenAll(tagsTask, payeesTask);
-
-                tagIdsByName = tagsTask.Result
-                    .GroupBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
-
-                payeeIdsByName = payeesTask.Result
-                    .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+                tagIdsByName = tagsTask.Result;
+                payeeIdsByName = payeesTask.Result;
             }
 
             async Task<int?> ResolveTagIdAsync(string? rawName)

@@ -83,7 +83,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
             try
             {
@@ -94,11 +94,10 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
                 if (IsUpdateMode)
                 {
-                    var allSynonyms = await Orchestrator.GetAllSynonymsWithHierarchyAsync(ViewToken);
-                    existing = allSynonyms.FirstOrDefault(s => s.SynonymsId == ExcludeId);
+                    existing = await Orchestrator.GetSynonymByIdAsync(ExcludeId!.Value, ct);
 
-                    foreach (var cat in allSynonyms.Where(s => !string.IsNullOrWhiteSpace(s.CategoryName)).Select(s => s.CategoryName!))
-                        categorySet.Add(cat.Trim());
+                    if (!string.IsNullOrWhiteSpace(existing?.CategoryName))
+                        categorySet.Add(existing.CategoryName.Trim());
                 }
 
                 var orderedCategories = categorySet.OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
@@ -127,7 +126,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 });
             }
             catch (OperationCanceledException) { /* Modal closed during init */ }
-        }
+        }, "Synonym");
 
         private void TriggerCompositeValidation()
         {

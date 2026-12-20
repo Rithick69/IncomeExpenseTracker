@@ -13,10 +13,15 @@ namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class TagRuleFormViewModel : FormViewModelBase
     {
+        private const int AutoCompleteLimit = 25;
+
+        // Coalesces rapid typing in the Tag AutoCompleteBox into a single LIMIT 25 SQLite query.
+        private readonly DebounceDispatcher _tagSearchDebounce = new(200);
+
         public RangeObservableCollection<string> AvailableTags { get; } = new();
 
-        // Fast O(1) lookup from Tag Name -> Tag Id built once during InitializeAsync.
-        private Dictionary<string, int> _tagIdsByName = new(StringComparer.OrdinalIgnoreCase);
+        // Holds only the currently matched autocomplete suggestions (plus the existing Tag in Update mode).
+        private readonly Dictionary<string, int> _tagIdsByName = new(StringComparer.OrdinalIgnoreCase);
 
         private string _tagName = string.Empty;
         public string TagName
@@ -26,8 +31,30 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _tagName, value))
                 {
-                    ValidateTagSelection();
-                    TriggerCompositeValidation();
+                    var trimmed = value?.Trim() ?? string.Empty;
+
+                    if (string.IsNullOrEmpty(trimmed))
+                    {
+                        _tagSearchDebounce.CancelPending();
+                        AvailableTags.Clear();
+                        AddError(nameof(TagName), "Target Tag is required.");
+                        CancelPropertyValidation(nameof(Keyword));
+                    }
+                    else if (_tagIdsByName.ContainsKey(trimmed))
+                    {
+                        // User selected a known suggestion from the dropdown — validate immediately with zero extra DB search.
+                        _tagSearchDebounce.CancelPending();
+                        ClearError(nameof(TagName));
+                        TriggerCompositeValidation();
+                    }
+                    else
+                    {
+                        // User is still typing — debounce a lightweight LIMIT 25 server-side search.
+                        ClearError(nameof(TagName));
+                        CancelPropertyValidation(nameof(Keyword));
+                        ScheduleTagSearch(trimmed);
+                    }
+
                     SaveCommand.NotifyCanExecuteChanged();
                 }
             }
@@ -41,8 +68,6 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 if (SetProperty(ref _keyword, value))
                 {
-                    // Keywords can contain bank narration punctuation (e.g., "/", "-", "&"),
-                    // so ValidateText is used instead of ValidateTaxonomyName.
                     var check = InputValidator.ValidateText(value, "Keyword", isRequired: true, minLength: 1, maxLength: 100, allowNewlines: false);
                     if (!check.IsValid)
                     {
@@ -66,51 +91,65 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
-            try
+            // Zero GetAll* scans: Create mode needs 0 DB queries; Update mode fetches only 1 row by PK.
+            if (!IsUpdateMode) return;
+
+            var existing = await Orchestrator.GetTagRuleByIdAsync(ExcludeId!.Value, ct);
+            if (existing == null) return;
+
+            RunOnUIThread(() =>
             {
-                // Fetch Tags and (only in Update mode) existing TagRules concurrently.
-                var tagsTask = Orchestrator.GetAllTagsWithHierarchyAsync(ViewToken);
-                Task<IEnumerable<TagRuleHierarchyDto>>? rulesTask = IsUpdateMode
-                    ? Orchestrator.GetAllTagRulesWithHierarchyAsync(ViewToken)
-                    : null;
+                if (!string.IsNullOrWhiteSpace(existing.TagName))
+                {
+                    var trimmedTag = existing.TagName.Trim();
+                    _tagIdsByName[trimmedTag] = existing.TagId;
+                    AvailableTags.ReplaceAll(new[] { trimmedTag });
+                }
 
-                if (rulesTask != null)
-                    await Task.WhenAll(tagsTask, rulesTask);
-                else
-                    await tagsTask;
+                // Bypass setters so Edit hydration does not trigger debounced search or validation.
+                _keyword = existing.Keyword ?? string.Empty;
+                _tagName = existing.TagName ?? string.Empty;
 
-                var tagMap = tagsTask.Result
-                    .Where(t => !string.IsNullOrWhiteSpace(t.TagName))
-                    .GroupBy(t => t.TagName.Trim(), StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(g => g.Key, g => g.First().TagId, StringComparer.OrdinalIgnoreCase);
+                OnPropertyChanged(nameof(Keyword));
+                OnPropertyChanged(nameof(TagName));
+                SaveCommand.NotifyCanExecuteChanged();
+            });
+        }, "Tag Rule");
 
-                var tagNames = tagMap.Keys
-                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+        // --- DEBOUNCED SERVER-SIDE AUTOCOMPLETE ---
 
-                var existing = rulesTask?.Result.FirstOrDefault(r => r.TagRuleId == ExcludeId);
+        private void ScheduleTagSearch(string query)
+        {
+            _tagSearchDebounce.DebounceAsync(async token =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ViewToken, token);
+                var matches = await Orchestrator.SearchTagsAsync(query, AutoCompleteLimit, linked.Token);
+
+                if (linked.IsCancellationRequested) return;
 
                 RunOnUIThread(() =>
                 {
-                    _tagIdsByName = tagMap;
-                    AvailableTags.ReplaceAll(tagNames);
+                    // Guard against stale results if the user changed TagName while the query was in flight.
+                    if (!string.Equals(TagName?.Trim(), query, StringComparison.OrdinalIgnoreCase))
+                        return;
 
-                    if (existing != null)
+                    var names = new List<string>(matches.Count);
+                    foreach (var tag in matches)
                     {
-                        // Bypass setters so Edit hydration does not trigger debounced composite validation.
-                        _keyword = existing.Keyword ?? string.Empty;
-                        _tagName = existing.TagName ?? string.Empty;
-
-                        OnPropertyChanged(nameof(Keyword));
-                        OnPropertyChanged(nameof(TagName));
+                        if (string.IsNullOrWhiteSpace(tag.Name)) continue;
+                        var cleanName = tag.Name.Trim();
+                        _tagIdsByName[cleanName] = tag.Id;
+                        names.Add(cleanName);
                     }
 
+                    AvailableTags.ReplaceAll(names);
+                    ValidateTagSelection();
+                    TriggerCompositeValidation();
                     SaveCommand.NotifyCanExecuteChanged();
                 });
-            }
-            catch (OperationCanceledException) { /* Modal closed during init */ }
+            });
         }
 
         // --- VALIDATION HELPERS ---
@@ -174,11 +213,16 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
             var normalizedKeyword = Keyword.Trim();
 
-            // MasterDataOrchestrator already broadcasts EntityUpdatedMessage / EntitySavedMessage.
             if (IsUpdateMode)
                 await Orchestrator.UpdateTagRuleAsync(ExcludeId ?? 0, normalizedKeyword, targetTagId, ct);
             else
                 await Orchestrator.AddTagRuleAsync(normalizedKeyword, targetTagId, ct);
+        }
+
+        public override void Dispose()
+        {
+            _tagSearchDebounce.Dispose();
+            base.Dispose();
         }
     }
 }

@@ -245,25 +245,6 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }, ct);
     }
 
-    public async Task<IEnumerable<SynonymsHierarchyDto>> GetAllSynonymsWithHierarchyAsync(CancellationToken ct = default)
-    {
-        return await _database.ExecuteWithRetryAsync(async (conn, tx) =>
-        {
-            // Assuming your Synonyms table uses Id and RawString based on standard nomenclature
-            const string sql = @"
-            SELECT
-                Id AS SynonymsId,
-                Synonym AS SynonymName,
-                FieldType,
-                Category AS CategoryName,
-                Priority
-            FROM Synonyms
-            ORDER BY Category, Synonym;";
-
-            return await conn.QueryAsync<SynonymsHierarchyDto>(sql);
-        }, ct);
-    }
-
     #endregion
 
     // =========================================================================
@@ -735,6 +716,51 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
     }
 
+    // MasterDataOrchestrator.cs
+    public async Task<Tag?> GetTagByIdAsync(int id, CancellationToken ct = default)
+    {
+        try { return await _tagService.GetTagByIdAsync(id, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to read Tag ID {TagId}.", id);
+            _broker.Send(new CrudErrorMessage(DomainEntity.Tag, CrudOperation.Read, "Locale_Error_Read_AllTag"));
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<Tag>> SearchTagsAsync(string query, int limit = 25, CancellationToken ct = default)
+    {
+        try { return await _tagService.SearchTagsAsync(query, limit, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to search tags for query '{Query}'.", query);
+            throw;
+        }
+    }
+
+    public async Task<Dictionary<string, int>> GetTagIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _tagService.GetTagIdsByNamesAsync(names, ct: ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Tag,
+                CrudOperation.Read,
+                "Locale_Error_Read_AllTag"
+            ));
+            throw;
+        }
+    }
+
     #endregion
 
     // =========================================================================
@@ -784,6 +810,27 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to read distinct tag rule names.");
+            throw;
+        }
+    }
+
+    public async Task<TagRuleHierarchyDto?> GetTagRuleByIdAsync(int ruleId, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _tagService.GetTagRuleByIdAsync(ruleId, ct: ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.TagRule,
+                CrudOperation.Read,
+                "Locale_Error_Read_TagRule"
+            ));
             throw;
         }
     }
@@ -923,11 +970,11 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
     }
 
-    public async Task<int> GetOrCreateEntityAsync(string name, CancellationToken ct = default)
+    public async Task<int> GetOrCreateEntityAsync(string name, string? country = null, CancellationToken ct = default)
     {
         try
         {
-            int id = await _entityService.GetOrCreateEntity(name, ct: ct);
+            int id = await _entityService.GetOrCreateEntity(name, country, ct: ct);
 
             // Audit History and UI Notification
             _logger.LogInformation("Successfully created/retrieved entity '{EntityName}'.", name);
@@ -1313,6 +1360,27 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
         }
     }
 
+    public async Task<SynonymsHierarchyDto?> GetSynonymByIdAsync(int id, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _synonymService.GetByIdAsync(id, ct: ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Synonym,
+                CrudOperation.Read,
+                "Locale_Error_Read_Synonym"
+            ));
+            throw;
+        }
+    }
+
     public async Task AddSynonymAsync(Synonyms synonym, CancellationToken ct = default)
     {
         try
@@ -1491,6 +1559,66 @@ public class MasterDataOrchestrator : IMasterDataOrchestrator
                 DomainEntity.Payee,
                 CrudOperation.Read,
                 "Locale_Error_Read_AllPayee"
+            ));
+            throw;
+        }
+    }
+
+    public async Task<Dictionary<string, int>> GetPayeeIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _payeeService.GetPayeeIdsByNamesAsync(names, ct: ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Payee,
+                CrudOperation.Read,
+                "Locale_Error_Read_AllPayee"
+            ));
+            throw;
+        }
+    }
+
+    public async Task<IReadOnlyList<Payee>> SearchPayeesAsync(
+        string query,
+        int? excludeId = null,
+        int limit = 25,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            return await _payeeService.SearchPayeesAsync(query, excludeId, limit, ct);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to search payees for query '{Query}'.", query);
+            throw;
+        }
+    }
+
+    public async Task<Payee?> GetPayeeByIdAsync(int id, CancellationToken ct = default)
+    {
+        try
+        {
+            return await _payeeService.GetByIdAsync(id, ct: ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            _broker.Send(new CrudErrorMessage(
+                DomainEntity.Payee,
+                CrudOperation.Read,
+                "Locale_Error_Read_Payee"
             ));
             throw;
         }

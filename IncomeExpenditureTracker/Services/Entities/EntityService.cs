@@ -100,7 +100,7 @@ public class EntityService : IEntityService, IDisposable
     /// Resolves an existing Entity ID or atomically creates a new one in O(1) memory or a single SQL execution.
     /// Accepts optional transaction boundaries for all-or-nothing batch imports.
     /// </summary>
-    public async Task<int> GetOrCreateEntity(string name, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default)
+    public async Task<int> GetOrCreateEntity(string name, string? country = null, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -124,7 +124,7 @@ public class EntityService : IEntityService, IDisposable
 
                 // Cache MISS inside a transaction: Execute directly, DO NOT cache the result.
                 // Bypass the retry wrapper entirely, as transactions cannot be retried mid-flight.
-                return await ExecuteUpsertInternalAsync(name, conn, tx, ct);
+                return await ExecuteUpsertInternalAsync(name, country, conn, tx, ct);
             }
 
             // -------------------------------------------------------------------------
@@ -136,7 +136,7 @@ public class EntityService : IEntityService, IDisposable
                 {
                     // Execute using the retry policy wrapper
                     var id = await _database.ExecuteWithRetryAsync((retryConn, cancelToken) =>
-                        ExecuteUpsertInternalAsync(name, retryConn, null, cancelToken), ct);
+                        ExecuteUpsertInternalAsync(name, country, retryConn, null, cancelToken), ct);
 
                     // ONLY clear the list caches on a cache miss when we actually hit the database
                     _entityListCache.Clear();
@@ -335,7 +335,7 @@ public class EntityService : IEntityService, IDisposable
     /// Executes an atomic SQLite upsert. Eliminates read-then-write race conditions by attempting
     /// an INSERT OR IGNORE and immediately querying the canonical Id in a single execution block.
     /// </summary>
-    private async Task<int> ExecuteUpsertInternalAsync(string name, IDbConnection? conn, IDbTransaction? tx, CancellationToken ct)
+    private async Task<int> ExecuteUpsertInternalAsync(string name, string? country, IDbConnection? conn, IDbTransaction? tx, CancellationToken ct)
     {
         return await ExecuteDbActionAsync(async (connection, transaction, cancelToken) =>
         {
@@ -347,10 +347,10 @@ public class EntityService : IEntityService, IDisposable
             // This guarantees race-condition free execution across concurrent threads.
             // -------------------------------------------------------------------------
             var sql = @"
-                INSERT OR IGNORE INTO Entities (Name, Country, CreatedDate)
-                VALUES (@Name, @Country, @CreatedDate);
+                INSERT OR IGNORE INTO Entities (Name, Country)
+                    VALUES (@Name, @Country);
 
-                SELECT Id FROM Entities WHERE Name = @Name;";
+                SELECT Id FROM Entities WHERE Name = @Name LIMIT 1;";
 
             var cmd = new CommandDefinition
             (
@@ -358,8 +358,7 @@ public class EntityService : IEntityService, IDisposable
                 new
                 {
                     Name = name.Trim(),
-                    Country = string.Empty,
-                    CreatedDate = DateTime.UtcNow
+                    Country = string.IsNullOrWhiteSpace(country) ? null : country.Trim()
                 },
                 transaction: transaction,
                 cancellationToken: cancelToken
@@ -367,7 +366,7 @@ public class EntityService : IEntityService, IDisposable
 
             var id = await connection.ExecuteScalarAsync<long>(cmd);
 
-            _logger.LogDebug("Resolved Entity '{EntityName}' to ID {Id}.", name, id);
+            _logger.LogDebug("Resolved Entity '{EntityName}' to ID { Id}.", name, id);
             return (int)id;
         }, conn, tx, ct);
     }

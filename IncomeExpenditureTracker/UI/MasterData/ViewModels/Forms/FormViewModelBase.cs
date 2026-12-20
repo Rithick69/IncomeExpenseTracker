@@ -25,7 +25,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
     {
         protected readonly IMasterDataOrchestrator Orchestrator;
         protected readonly IApplicationBroker _broker;
-        protected readonly CancellationTokenSource ViewCts = new();
+        private readonly CancellationTokenSource _viewCts = new();
         protected CancellationToken ViewToken { get; }
 
         private readonly ConcurrentDictionary<string, CancellationTokenSource> _propertyDebounceCts = new(StringComparer.Ordinal);
@@ -45,6 +45,10 @@ namespace IncomeExpenditureTracker.UI.MasterData
         [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
         private bool _isValidating;
 
+        [ObservableProperty]
+        [NotifyCanExecuteChangedFor(nameof(SaveCommand))]
+        private bool _isInitializing;
+
         protected FormViewModelBase(IMasterDataOrchestrator orchestrator, IApplicationBroker broker, int? entityId)
             : base(broker)
         {
@@ -52,7 +56,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             _broker = broker ?? throw new ArgumentNullException(nameof(broker));
             ExcludeId = entityId;
             IsUpdateMode = entityId.HasValue;
-            ViewToken = ViewCts.Token;
+            ViewToken = _viewCts.Token;
         }
 
         // --- ABSTRACT METHODS FOR CHILD CLASSES ---
@@ -63,6 +67,36 @@ namespace IncomeExpenditureTracker.UI.MasterData
         private readonly Dictionary<string, List<string>> _errors = new(StringComparer.Ordinal);
         public bool HasErrors => _errors.Count > 0;
         public event EventHandler<DataErrorsChangedEventArgs>? ErrorsChanged;
+
+        /// <summary>
+        /// Exception-safe initialization wrapper for all entity forms.
+        /// Disables Save while loading, respects ViewToken cancellation on modal close,
+        /// and surfaces unexpected DB errors as a toast instead of leaving a blank form.
+        /// </summary>
+        protected async Task RunInitializeAsync(Func<CancellationToken, Task> initAction, string entityLabel)
+        {
+            if (_isDisposed || IsInitializing) return;
+
+            IsInitializing = true;
+            try
+            {
+                await initAction(ViewToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected if the user closes the modal before hydration finishes.
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed)
+                    _broker.Send(new ToastNotificationMessage(ToastType.Error, $"Failed to load {entityLabel}: {ex.Message}"));
+            }
+            finally
+            {
+                if (!_isDisposed)
+                    IsInitializing = false;
+            }
+        }
 
         protected void ValidateUniqueAsync(DomainEntity entityType, string propertyName, string value, string errorMessage)
         {
@@ -208,13 +242,13 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 : Enumerable.Empty<string>();
 
         // --- STANDARDIZED MODAL LIFECYCLE ---
-        private bool CanExecuteSave() => !IsSaving && !IsValidating && !HasErrors && CanSave();
+        private bool CanExecuteSave() => !IsInitializing && !IsSaving && !IsValidating && !HasErrors && CanSave();
         private bool CanCancel() => !IsSaving;
 
         [RelayCommand(CanExecute = nameof(CanExecuteSave))]
         public async Task SaveAsync()
         {
-            if (IsSaving || IsValidating || HasErrors || !CanSave() || _isDisposed)
+            if (IsInitializing || IsSaving || IsValidating || HasErrors || !CanSave() || _isDisposed)
                 return;
 
             IsSaving = true;
@@ -253,7 +287,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
             _propertyDebounceCts.Clear();
 
-            try { ViewCts.Cancel(); } catch (ObjectDisposedException) { }
+            try { _viewCts.Cancel(); } catch (ObjectDisposedException) { }
 
             base.Dispose();
             GC.SuppressFinalize(this);

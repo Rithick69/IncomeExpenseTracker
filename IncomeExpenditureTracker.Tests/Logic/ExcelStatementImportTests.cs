@@ -79,7 +79,7 @@ namespace IncomeExpenditureTracker.Tests.Logic
             await service.ImportConfirmedBatchAsync(workbookMock.Object, trackers);
 
             // Assert
-            _entityMock.Verify(x => x.GetOrCreateEntity("Unknown Entity", It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Once);
+            _entityMock.Verify(x => x.GetOrCreateEntity("Unknown Entity", It.IsAny<string>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Once);
             _accountMock.Verify(x => x.GetOrCreateAccount(It.Is<Account>(a =>
                 a.AccountNumber == "Unknown Account" &&
                 a.AccountType == "Checking" &&
@@ -302,7 +302,7 @@ namespace IncomeExpenditureTracker.Tests.Logic
             await service.ImportConfirmedBatchAsync(workbookMock.Object, tracker);
 
             // Assert: Verify EVERY persistence call received the exact same mockTransaction.Object
-            _entityMock.Verify(x => x.GetOrCreateEntity(It.IsAny<string>(), mockConnection.Object, mockTransaction.Object, It.IsAny<CancellationToken>()), Times.Once);
+            _entityMock.Verify(x => x.GetOrCreateEntity(It.IsAny<string>(), It.IsAny<string>(), mockConnection.Object, mockTransaction.Object, It.IsAny<CancellationToken>()), Times.Once);
 
             _accountMock.Verify(x => x.GetOrCreateAccount(It.IsAny<Account>(), mockConnection.Object, mockTransaction.Object, It.IsAny<CancellationToken>()), Times.Once);
 
@@ -345,7 +345,7 @@ namespace IncomeExpenditureTracker.Tests.Logic
                 await service.ImportConfirmedBatchAsync(workbookMock.Object, tracker, cts.Token));
 
             // Verify no downstream DB calls were executed
-            _entityMock.Verify(x => x.GetOrCreateEntity(It.IsAny<string>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Never);
+            _entityMock.Verify(x => x.GetOrCreateEntity(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Never);
             _transactionMock.Verify(x => x.InsertTransactionsAsync(It.IsAny<List<Transaction>>(), It.IsAny<IDbConnection>(), It.IsAny<IDbTransaction>(), It.IsAny<CancellationToken>()), Times.Never);
         }
     }

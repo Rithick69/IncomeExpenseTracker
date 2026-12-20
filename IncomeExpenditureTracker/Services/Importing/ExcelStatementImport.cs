@@ -123,7 +123,7 @@ public class ExcelStatementImport : IStatementImport<IXLWorkbook>
             await _database.ExecuteInTransactionWithRetryAsync(async (conn, tx, ct) =>
             {
 
-                var entityId = await _entityService.GetOrCreateEntity(entityName, conn, tx, ct);
+                var entityId = await _entityService.GetOrCreateEntity(entityName, null, conn, tx, ct);
 
                 var accountId = await _accountService.GetOrCreateAccount(new Account
                 {

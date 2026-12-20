@@ -14,12 +14,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
 {
     public partial class MergeFormViewModel : ViewModelBase
     {
+        private const int AutoCompleteLimit = 25;
+
         private readonly IMasterDataOrchestrator _orchestrator;
         private readonly IApplicationBroker _broker;
 
         // Capture value-type token once so Dispose() never causes ObjectDisposedException on in-flight awaits.
         private readonly CancellationTokenSource _viewCts = new();
         private readonly CancellationToken _viewToken;
+
+        // Coalesces rapid typing in Payee merge mode into a single LIMIT 25 SQLite query.
+        private readonly DebounceDispatcher _searchDebounce = new(200);
         private bool _isDisposed;
 
         public DomainEntity EntityType { get; }
@@ -30,6 +35,11 @@ namespace IncomeExpenditureTracker.UI.MasterData
         public string HelperText =>
             $"Select the target {EntityType} that '{SourceName}' should be merged into. " +
             "All historical transactions will be safely re-mapped. This action cannot be undone.";
+
+        // Locks Merge while Entity list is hydrating.
+        [ObservableProperty]
+        [NotifyCanExecuteChangedFor(nameof(ExecuteMergeCommand))]
+        private bool _isInitializing;
 
         // Idempotency lock: disables both Merge and Cancel while the transactional merge is executing.
         [ObservableProperty]
@@ -42,9 +52,10 @@ namespace IncomeExpenditureTracker.UI.MasterData
         private string _targetEntityName = string.Empty;
 
         // O(1) case-insensitive map from AutoComplete target name -> database primary key.
+        // Mutated exclusively inside RunOnUIThread so CanMerge() reads are thread-safe.
         private Dictionary<string, int> _targetMap = new(StringComparer.OrdinalIgnoreCase);
 
-        // Single-Reset collection prevents AutoCompleteBox churn during hydration.
+        // Single-Reset collection prevents AutoCompleteBox churn during hydration and search updates.
         public RangeObservableCollection<string> AvailableTargets { get; } = new();
 
         public MergeFormViewModel(
@@ -67,44 +78,118 @@ namespace IncomeExpenditureTracker.UI.MasterData
         [RelayCommand]
         public async Task InitializeAsync()
         {
+            if (_isDisposed || IsInitializing) return;
+
+            // Payees are unbounded (Tier-2): skip full-table scan on modal open and load via debounced SearchPayeesAsync.
+            if (EntityType == DomainEntity.Payee)
+                return;
+
+            IsInitializing = true;
             try
             {
-                var nextMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-
-                if (EntityType == DomainEntity.Payee)
-                {
-                    var payees = await _orchestrator.GetAllPayeesAsync(_viewToken);
-                    foreach (var p in payees.Where(p => p.Id != SourceId && !string.IsNullOrWhiteSpace(p.Name)))
-                    {
-                        nextMap.TryAdd(p.Name.Trim(), p.Id);
-                    }
-                }
-                else if (EntityType == DomainEntity.Entity)
+                if (EntityType == DomainEntity.Entity)
                 {
                     var entities = await _orchestrator.GetAllEntitiesAsync(_viewToken);
-                    foreach (var e in entities.Where(e => e.Id != SourceId && !string.IsNullOrWhiteSpace(e.Name)))
-                    {
-                        nextMap.TryAdd(e.Name.Trim(), e.Id);
-                    }
-                }
+                    var nextMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-                var sortedNames = nextMap.Keys
-                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                    foreach (var e in entities.Where(e => e.Id != SourceId && !string.IsNullOrWhiteSpace(e.Name)))
+                        nextMap.TryAdd(e.Name.Trim(), e.Id);
+
+                    var sortedNames = nextMap.Keys
+                        .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    RunOnUIThread(() =>
+                    {
+                        if (_isDisposed) return;
+
+                        _targetMap = nextMap;
+                        AvailableTargets.ReplaceAll(sortedNames);
+                        ExecuteMergeCommand.NotifyCanExecuteChanged();
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Modal closed during initialization.
+            }
+            catch (Exception ex)
+            {
+                if (!_isDisposed)
+                    _broker.Send(new ToastNotificationMessage(ToastType.Error, $"Failed to load merge targets: {ex.Message}"));
+            }
+            finally
+            {
+                if (!_isDisposed)
+                    IsInitializing = false;
+            }
+        }
+
+        /// <summary>
+        /// Triggers a 200ms debounced server-side search when merging Payees.
+        /// Entities are already cached in _targetMap, so they require no extra DB calls.
+        /// </summary>
+        partial void OnTargetEntityNameChanged(string value)
+        {
+            if (_isDisposed || EntityType != DomainEntity.Payee)
+                return;
+
+            var trimmed = value?.Trim() ?? string.Empty;
+
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                _searchDebounce.CancelPending();
+                AvailableTargets.Clear();
+                return;
+            }
+
+            // User selected an already-loaded suggestion from the dropdown — no need to re-query SQLite.
+            if (_targetMap.ContainsKey(trimmed))
+            {
+                _searchDebounce.CancelPending();
+                return;
+            }
+
+            SchedulePayeeSearch(trimmed);
+        }
+
+        private void SchedulePayeeSearch(string query)
+        {
+            _searchDebounce.DebounceAsync(async token =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(_viewToken, token);
+                var matches = await _orchestrator.SearchPayeesAsync(
+                    query,
+                    excludeId: SourceId,
+                    limit: AutoCompleteLimit,
+                    ct: linked.Token);
+
+                if (linked.IsCancellationRequested || _isDisposed)
+                    return;
 
                 RunOnUIThread(() =>
                 {
-                    if (_isDisposed) return;
+                    // Stale-response guard: ignore if user changed the text while SQLite was querying.
+                    if (_isDisposed || !string.Equals(TargetEntityName?.Trim(), query, StringComparison.OrdinalIgnoreCase))
+                        return;
 
-                    _targetMap = nextMap;
-                    AvailableTargets.ReplaceAll(sortedNames);
+                    var names = new List<string>(matches.Count);
+                    foreach (var payee in matches)
+                    {
+                        if (string.IsNullOrWhiteSpace(payee.Name)) continue;
+                        var cleanName = payee.Name.Trim();
+                        _targetMap[cleanName] = payee.Id;
+                        names.Add(cleanName);
+                    }
+
+                    AvailableTargets.ReplaceAll(names);
                     ExecuteMergeCommand.NotifyCanExecuteChanged();
                 });
-            }
-            catch (OperationCanceledException) { /* Modal closed during init */ }
+            });
         }
 
         private bool CanMerge() =>
+            !IsInitializing &&
             !IsMerging &&
             !string.IsNullOrWhiteSpace(TargetEntityName) &&
             _targetMap.ContainsKey(TargetEntityName.Trim());
@@ -114,7 +199,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         [RelayCommand(CanExecute = nameof(CanMerge))]
         public async Task ExecuteMergeAsync()
         {
-            if (IsMerging || _isDisposed) return;
+            if (IsInitializing || IsMerging || _isDisposed) return;
 
             var targetName = TargetEntityName.Trim();
             if (!_targetMap.TryGetValue(targetName, out int targetId))
@@ -128,7 +213,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             try
             {
                 // MasterDataOrchestrator runs the transactional merge AND broadcasts EntityUpdatedMessage
-                // so DataTaxonomyViewModel marks the affected tab(s) dirty automatically (no duplicate sends here).
+                // so DataTaxonomyViewModel marks the affected tab(s) dirty automatically.
                 if (EntityType == DomainEntity.Payee)
                 {
                     await _orchestrator.MergePayeesAsync(targetId, new List<int> { SourceId }, _viewToken);
@@ -163,7 +248,9 @@ namespace IncomeExpenditureTracker.UI.MasterData
             if (_isDisposed) return;
             _isDisposed = true;
 
+            _searchDebounce.Dispose();
             try { _viewCts.Cancel(); } catch (ObjectDisposedException) { }
+
             base.Dispose();
             GC.SuppressFinalize(this);
         }

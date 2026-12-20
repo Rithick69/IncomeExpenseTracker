@@ -169,7 +169,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
             try
             {
@@ -229,7 +229,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 });
             }
             catch (OperationCanceledException) { /* Modal closed during init */ }
-        }
+        }, "Account");
 
         // --- BASE CLASS OVERRIDES ---
 
@@ -245,7 +245,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             int? entityId = null;
             if (!string.IsNullOrWhiteSpace(EntityName))
             {
-                entityId = await Orchestrator.GetOrCreateEntityAsync(EntityName.Trim(), ct);
+                entityId = await Orchestrator.GetOrCreateEntityAsync(EntityName.Trim(), null, ct);
             }
 
             var limitCheck = InputValidator.ValidateDecimal(CreditLimit, "Credit Limit", isRequired: false, min: 0m, allowZero: true);

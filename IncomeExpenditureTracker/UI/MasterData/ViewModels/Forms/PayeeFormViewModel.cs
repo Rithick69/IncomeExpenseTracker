@@ -59,14 +59,13 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
             if (!IsUpdateMode) return;
 
             try
             {
-                var allPayees = await Orchestrator.GetAllPayeesAsync(ViewToken);
-                var existing = allPayees.FirstOrDefault(p => p.Id == ExcludeId);
+                var existing = await Orchestrator.GetPayeeByIdAsync(ExcludeId!.Value, ct);
 
                 if (existing != null)
                 {
@@ -83,7 +82,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 }
             }
             catch (OperationCanceledException) { /* Modal closed during init */ }
-        }
+        }, "Payee");
 
         // Base class CanExecuteSave() already enforces !IsSaving && !IsValidating && !HasErrors.
         protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);

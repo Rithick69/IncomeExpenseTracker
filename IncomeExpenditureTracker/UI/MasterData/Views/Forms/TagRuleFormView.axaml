@@ -40,8 +40,8 @@
                 <TextBlock Text="{DynamicResource Locale_Forms_TagRule_Tag}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
                 <AutoCompleteBox Text="{Binding TagName, Mode=TwoWay}"
                                  ItemsSource="{Binding AvailableTags}"
-                                 FilterMode="ContainsOrdinal"
-                                 MinimumPrefixLength="0"
+                                 MinimumPrefixLength="1"
+                                 FilterMode="None"
                                  MaxDropDownHeight="200"
                                  Watermark="{DynamicResource Locale_Forms_TagRule_TagWatermark}"
                                  GotFocus="OnDropDownFocus"/>

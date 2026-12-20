@@ -10,6 +10,10 @@ namespace IncomeExpenditureTracker.Services.Entities
     public interface IPayeeService
     {
         Task<IEnumerable<Payee>> GetAllAsync(CancellationToken ct = default);
+        Task<Payee?> GetByIdAsync(int id, CancellationToken ct = default);
+        Task<Dictionary<string, int>> GetPayeeIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default);
+
+        Task<IReadOnlyList<Payee>> SearchPayeesAsync(string query, int? excludeId = null, int limit = 25, CancellationToken ct = default);
         Task<Payee> CreateAsync(Payee payee, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
         Task UpdateAsync(Payee payee, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
         Task DeleteAsync(int id, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);

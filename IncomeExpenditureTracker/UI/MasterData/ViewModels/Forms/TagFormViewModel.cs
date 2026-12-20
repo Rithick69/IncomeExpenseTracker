@@ -84,67 +84,61 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
-            try
+            // Categories & SubCategories are small bounded Tier-1 tables; Tag edit lookup uses O(1) GetTagByIdAsync.
+            var categoriesTask = Orchestrator.GetAllCategoriesAsync(ct);
+            var subCategoriesTask = Orchestrator.GetAllSubCategoriesAsync(ct);
+            Task<Tag?>? tagTask = IsUpdateMode
+                ? Orchestrator.GetTagByIdAsync(ExcludeId!.Value, ct)
+                : null;
+
+            if (tagTask != null)
+                await Task.WhenAll(categoriesTask, subCategoriesTask, tagTask);
+            else
+                await Task.WhenAll(categoriesTask, subCategoriesTask);
+
+            var categories = categoriesTask.Result;
+            var subCategories = subCategoriesTask.Result;
+            var existing = tagTask?.Result;
+
+            var categoryNames = categories
+                .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+                .Select(c => c.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            RunOnUIThread(() =>
             {
-                // Run master lookups and (only in Update mode) existing Tag fetch concurrently.
-                var categoriesTask = Orchestrator.GetAllCategoriesAsync(ViewToken);
-                var subCategoriesTask = Orchestrator.GetAllSubCategoriesAsync(ViewToken);
-                Task<List<Tag>>? tagsTask = IsUpdateMode
-                    ? Orchestrator.GetAllTagsAsync(ViewToken)
-                    : null;
+                _allCategories = categories;
+                _allSubCategories = subCategories;
+                AvailableCategories.ReplaceAll(categoryNames);
 
-                if (tagsTask != null)
-                    await Task.WhenAll(categoriesTask, subCategoriesTask, tagsTask);
-                else
-                    await Task.WhenAll(categoriesTask, subCategoriesTask);
-
-                var categories = categoriesTask.Result;
-                var subCategories = subCategoriesTask.Result;
-                var existing = tagsTask?.Result.FirstOrDefault(t => t.Id == ExcludeId);
-
-                var categoryNames = categories
-                    .Where(c => !string.IsNullOrWhiteSpace(c.Name))
-                    .Select(c => c.Name)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                RunOnUIThread(() =>
+                if (existing != null)
                 {
-                    _allCategories = categories;
-                    _allSubCategories = subCategories;
-                    AvailableCategories.ReplaceAll(categoryNames);
+                    _name = existing.Name ?? string.Empty;
 
-                    if (existing != null)
+                    if (existing.SubCategoryId.HasValue && existing.SubCategoryId > 0)
                     {
-                        // Assign backing fields directly so Edit hydration never triggers debounced DB validation.
-                        _name = existing.Name ?? string.Empty;
-
-                        if (existing.SubCategoryId.HasValue && existing.SubCategoryId > 0)
+                        var subCat = _allSubCategories.FirstOrDefault(s => s.Id == existing.SubCategoryId.Value);
+                        if (subCat != null)
                         {
-                            var subCat = _allSubCategories.FirstOrDefault(s => s.Id == existing.SubCategoryId.Value);
-                            if (subCat != null)
-                            {
-                                var cat = _allCategories.FirstOrDefault(c => c.Id == subCat.CategoryId);
-                                _categoryName = cat?.Name ?? string.Empty;
-                                _subCategoryName = subCat.Name ?? string.Empty;
-                            }
+                            var cat = _allCategories.FirstOrDefault(c => c.Id == subCat.CategoryId);
+                            _categoryName = cat?.Name ?? string.Empty;
+                            _subCategoryName = subCat.Name ?? string.Empty;
                         }
-
-                        OnPropertyChanged(nameof(Name));
-                        OnPropertyChanged(nameof(CategoryName));
-                        OnPropertyChanged(nameof(SubCategoryName));
                     }
 
-                    UpdateDependentSubCategories();
-                    SaveCommand.NotifyCanExecuteChanged();
-                });
-            }
-            catch (OperationCanceledException) { /* Modal closed during init */ }
-        }
+                    OnPropertyChanged(nameof(Name));
+                    OnPropertyChanged(nameof(CategoryName));
+                    OnPropertyChanged(nameof(SubCategoryName));
+                }
 
+                UpdateDependentSubCategories();
+                SaveCommand.NotifyCanExecuteChanged();
+            });
+        }, "Tag");
         // --- DEPENDENT DROPDOWN & HIERARCHY VALIDATION ---
 
         private void UpdateDependentSubCategories()

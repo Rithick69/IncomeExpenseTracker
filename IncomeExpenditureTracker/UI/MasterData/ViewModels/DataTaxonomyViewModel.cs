@@ -71,8 +71,8 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
         // Lazy-loading & staleness tracking:
         // _loadedTabs tracks tabs hydrated at least once; _dirtyTabs tracks tabs invalidated by mutations.
-        private readonly HashSet<TaxonomyTab> _loadedTabs = new();
-        private readonly HashSet<TaxonomyTab> _dirtyTabs = new();
+        private readonly ConcurrentDictionary<TaxonomyTab, byte> _loadedTabs = new();
+        private readonly ConcurrentDictionary<TaxonomyTab, byte> _dirtyTabs = new();
 
         // Separate debounce dispatchers:
         // 150ms for instant in-memory Tier-1 searches; 300ms for SQLite Tier-2 paginated queries.
@@ -414,13 +414,13 @@ namespace IncomeExpenditureTracker.UI.MasterData
             if (_isDisposed) return;
 
             // Load only if never fetched before OR marked dirty by an earlier broker event.
-            bool needsLoad = !_loadedTabs.Contains(tab) || _dirtyTabs.Contains(tab);
+            bool needsLoad = !_loadedTabs.ContainsKey(tab) || _dirtyTabs.ContainsKey(tab);
             if (!needsLoad) return;
 
             await LoadTabCoreAsync(tab, refreshMetadata: true);
         }
 
-        private Task LoadTabCoreAsync(TaxonomyTab tab, bool refreshMetadata) => tab switch
+        private Task<bool> LoadTabCoreAsync(TaxonomyTab tab, bool refreshMetadata) => tab switch
         {
             TaxonomyTab.Payees => LoadPayeesPageAsync(),
             TaxonomyTab.Tags => LoadTagsPageAsync(refreshMetadata),
@@ -432,7 +432,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             TaxonomyTab.Synonyms => LoadSynonymsPageAsync(refreshMetadata),
             TaxonomyTab.ImportBatches => LoadImportBatchesPageAsync(),
             TaxonomyTab.UserSettings => LoadUserSettingsAsync(),
-            _ => Task.CompletedTask
+            _ => Task.FromResult(false)
         };
 
         /// <summary>
@@ -481,7 +481,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         // 8. TIER-2 PAGINATED LOADERS (Server-Side SQLite LIMIT/OFFSET)
         // =========================================================================
 
-        private async Task LoadPayeesPageAsync()
+        private async Task<bool> LoadPayeesPageAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.Payees);
             try
@@ -495,7 +495,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 };
 
                 var page = await _orchestrator.GetPagedPayeesAsync(request, token);
-                if (!IsLatestTabRequest(TaxonomyTab.Payees, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.Payees, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
@@ -503,15 +503,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
                     FilteredPayees.ReplaceAll(page.Items);
                     PayeesPagination.Update(page.Items.Count, page.TotalCount);
-                    _loadedTabs.Add(TaxonomyTab.Payees);
-                    _dirtyTabs.Remove(TaxonomyTab.Payees);
+                    _loadedTabs[TaxonomyTab.Payees] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.Payees, out _);
                     MergePayeeCommand.NotifyCanExecuteChanged();
                 });
+                return true;
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { return false; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load paged Payees.");
+                return false;
             }
             finally
             {
@@ -519,7 +521,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
         }
 
-        private async Task LoadTagRulesPageAsync(bool refreshMetadata)
+        private async Task<bool> LoadTagRulesPageAsync(bool refreshMetadata)
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.TagRules);
             try
@@ -548,7 +550,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 else
                     await pageTask;
 
-                if (!IsLatestTabRequest(TaxonomyTab.TagRules, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.TagRules, version, token)) return false;
 
                 var page = pageTask.Result;
                 var distinctTags = tagsMetaTask?.Result;
@@ -574,14 +576,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
                     FilteredTagRules.ReplaceAll(page.Items);
                     TagRulesPagination.Update(page.Items.Count, page.TotalCount);
-                    _loadedTabs.Add(TaxonomyTab.TagRules);
-                    _dirtyTabs.Remove(TaxonomyTab.TagRules);
+                    _loadedTabs[TaxonomyTab.TagRules] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.TagRules, out _);
                 });
+
+                return true;
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { return false; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load paged Tag Rules.");
+                return false;
             }
             finally
             {
@@ -589,7 +594,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
         }
 
-        private async Task LoadSynonymsPageAsync(bool refreshMetadata)
+        private async Task<bool> LoadSynonymsPageAsync(bool refreshMetadata)
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.Synonyms);
             try
@@ -622,7 +627,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 else
                     await pageTask;
 
-                if (!IsLatestTabRequest(TaxonomyTab.Synonyms, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.Synonyms, version, token)) return false;
 
                 var page = pageTask.Result;
                 (IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)? meta = metaTask?.Result;
@@ -660,14 +665,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
                     FilteredSynonyms.ReplaceAll(page.Items);
                     SynonymsPagination.Update(page.Items.Count, page.TotalCount);
-                    _loadedTabs.Add(TaxonomyTab.Synonyms);
-                    _dirtyTabs.Remove(TaxonomyTab.Synonyms);
+                    _loadedTabs[TaxonomyTab.Synonyms] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.Synonyms, out _);
                 });
+
+                return true;
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { return false; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load paged Synonyms.");
+                return false;
             }
             finally
             {
@@ -675,7 +683,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
         }
 
-        private async Task LoadImportBatchesPageAsync()
+        private async Task<bool> LoadImportBatchesPageAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.ImportBatches);
             try
@@ -688,7 +696,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 };
 
                 var page = await _orchestrator.GetPagedImportBatchesAsync(request, token);
-                if (!IsLatestTabRequest(TaxonomyTab.ImportBatches, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.ImportBatches, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
@@ -696,14 +704,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
                     FilteredImportBatches.ReplaceAll(page.Items);
                     ImportBatchesPagination.Update(page.Items.Count, page.TotalCount);
-                    _loadedTabs.Add(TaxonomyTab.ImportBatches);
-                    _dirtyTabs.Remove(TaxonomyTab.ImportBatches);
+                    _loadedTabs[TaxonomyTab.ImportBatches] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.ImportBatches, out _);
                 });
+
+                return true;
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { return false; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load paged Import Batches.");
+                return false;
             }
             finally
             {
@@ -722,8 +733,10 @@ namespace IncomeExpenditureTracker.UI.MasterData
             state.Offset += state.PageSize;
             await LoadTabCoreAsync(tab, refreshMetadata: false);
 
+            bool succeeded = await LoadTabCoreAsync(tab, refreshMetadata: false);
+
             // Roll back if the page returned empty past the end of the dataset
-            if (state.Offset > 0 && state.Offset >= state.TotalCount)
+            if (!succeeded || (state.Offset > 0 && state.Offset >= state.TotalCount))
                 state.Offset = previousOffset;
         }
 
@@ -733,8 +746,12 @@ namespace IncomeExpenditureTracker.UI.MasterData
             var state = GetPaginationState(tab);
             if (state == null || !state.CanGoPrevious) return;
 
+            int previousOffset = state.Offset;
             state.Offset = Math.Max(0, state.Offset - state.PageSize);
-            await LoadTabCoreAsync(tab, refreshMetadata: false);
+
+            bool succeeded = await LoadTabCoreAsync(tab, refreshMetadata: false);
+            if (!succeeded)
+                state.Offset = previousOffset;
         }
 
         private PaginationState? GetPaginationState(TaxonomyTab tab) => tab switch
@@ -750,35 +767,40 @@ namespace IncomeExpenditureTracker.UI.MasterData
         // 9. TIER-1 LAZY IN-MEMORY LOADERS (Small Bounded Tables)
         // =========================================================================
 
-        private async Task LoadCategoriesAsync()
+        private async Task<bool> LoadCategoriesAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.Categories);
             try
             {
                 var data = await _orchestrator.GetAllCategoriesAsync(token);
-                if (!IsLatestTabRequest(TaxonomyTab.Categories, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.Categories, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
                     if (!IsLatestTabRequest(TaxonomyTab.Categories, version, token)) return;
                     _categories = data.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
-                    _loadedTabs.Add(TaxonomyTab.Categories);
-                    _dirtyTabs.Remove(TaxonomyTab.Categories);
+                    _loadedTabs[TaxonomyTab.Categories] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.Categories, out _);
                     FilterCategories();
                 });
+                return true;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _logger.LogError(ex, "Failed to load Categories."); }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load Categories.");
+                return false;
+            }
             finally { EndTabRequest(TaxonomyTab.Categories, cts); }
         }
 
-        private async Task LoadSubCategoriesAsync()
+        private async Task<bool> LoadSubCategoriesAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.SubCategories);
             try
             {
                 var data = (await _orchestrator.GetAllSubCategoriesWithHierarchyAsync(token)).ToList();
-                if (!IsLatestTabRequest(TaxonomyTab.SubCategories, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.SubCategories, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
@@ -802,17 +824,23 @@ namespace IncomeExpenditureTracker.UI.MasterData
                     finally { _suppressFilterCallbacks = false; }
 
                     _subCategories = data;
-                    _loadedTabs.Add(TaxonomyTab.SubCategories);
-                    _dirtyTabs.Remove(TaxonomyTab.SubCategories);
+                    _loadedTabs[TaxonomyTab.SubCategories] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.SubCategories, out _);
                     FilterSubCategories();
                 });
+
+                return true;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _logger.LogError(ex, "Failed to load SubCategories."); }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load SubCategories.");
+                return false;
+            }
             finally { EndTabRequest(TaxonomyTab.SubCategories, cts); }
         }
 
-        private async Task LoadTagsPageAsync(bool refreshMetadata)
+        private async Task<bool> LoadTagsPageAsync(bool refreshMetadata)
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.Tags);
             try
@@ -835,7 +863,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 if (refreshMetadata)
                 {
                     meta = await _orchestrator.GetTagFilterMetadataAsync(selectedCats, token);
-                    if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return;
+                    if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return false;
 
                     var validSubSet = meta.Value.SubCategories.ToHashSet(StringComparer.OrdinalIgnoreCase);
                     selectedSubs = selectedSubs.Where(validSubSet.Contains).ToList();
@@ -852,7 +880,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 };
 
                 var page = await _orchestrator.GetPagedTagsAsync(request, token);
-                if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.Tags, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
@@ -888,14 +916,17 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
                     FilteredTags.ReplaceAll(page.Items);
                     TagsPagination.Update(page.Items.Count, page.TotalCount);
-                    _loadedTabs.Add(TaxonomyTab.Tags);
-                    _dirtyTabs.Remove(TaxonomyTab.Tags);
+                    _loadedTabs[TaxonomyTab.Tags] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.Tags, out _);
                 });
+
+                return true;
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) { return false; }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Failed to load paged Tags.");
+                return false;
             }
             finally
             {
@@ -907,13 +938,13 @@ namespace IncomeExpenditureTracker.UI.MasterData
         /// Loads Accounts strictly through masked AccountDisplayDto projections so raw
         /// account/card numbers never enter UI memory.
         /// </summary>
-        private async Task LoadAccountsAsync()
+        private async Task<bool> LoadAccountsAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.Accounts);
             try
             {
                 var data = (await _orchestrator.GetAccountDisplaysAsync(token)).ToList();
-                if (!IsLatestTabRequest(TaxonomyTab.Accounts, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.Accounts, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
@@ -936,58 +967,73 @@ namespace IncomeExpenditureTracker.UI.MasterData
                     finally { _suppressFilterCallbacks = false; }
 
                     _accounts = data;
-                    _loadedTabs.Add(TaxonomyTab.Accounts);
-                    _dirtyTabs.Remove(TaxonomyTab.Accounts);
+                    _loadedTabs[TaxonomyTab.Accounts] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.Accounts, out _);
                     FilterAccounts();
                 });
+                return true;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _logger.LogError(ex, "Failed to load masked Accounts."); }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load masked Accounts.");
+                return false;
+            }
             finally { EndTabRequest(TaxonomyTab.Accounts, cts); }
         }
 
-        private async Task LoadEntitiesAsync()
+        private async Task<bool> LoadEntitiesAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.Entities);
             try
             {
                 var data = await _orchestrator.GetAllEntitiesAsync(token);
-                if (!IsLatestTabRequest(TaxonomyTab.Entities, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.Entities, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
                     if (!IsLatestTabRequest(TaxonomyTab.Entities, version, token)) return;
                     _entities = data.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
-                    _loadedTabs.Add(TaxonomyTab.Entities);
-                    _dirtyTabs.Remove(TaxonomyTab.Entities);
+                    _loadedTabs[TaxonomyTab.Entities] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.Entities, out _);
                     FilterEntities();
                     MergeEntityCommand.NotifyCanExecuteChanged();
                 });
+                return true;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _logger.LogError(ex, "Failed to load Entities."); }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load Entities.");
+                return false;
+            }
             finally { EndTabRequest(TaxonomyTab.Entities, cts); }
         }
 
-        private async Task LoadUserSettingsAsync()
+        private async Task<bool> LoadUserSettingsAsync()
         {
             var (cts, token, version) = BeginTabRequest(TaxonomyTab.UserSettings);
             try
             {
                 var data = await _orchestrator.GetAllSettingsAsync(token);
-                if (!IsLatestTabRequest(TaxonomyTab.UserSettings, version, token)) return;
+                if (!IsLatestTabRequest(TaxonomyTab.UserSettings, version, token)) return false;
 
                 RunOnUIThread(() =>
                 {
                     if (!IsLatestTabRequest(TaxonomyTab.UserSettings, version, token)) return;
                     _userSettings = data.OrderBy(s => s.SettingKey, StringComparer.OrdinalIgnoreCase).ToList();
-                    _loadedTabs.Add(TaxonomyTab.UserSettings);
-                    _dirtyTabs.Remove(TaxonomyTab.UserSettings);
+                    _loadedTabs[TaxonomyTab.UserSettings] = 0;
+                    _dirtyTabs.TryRemove(TaxonomyTab.UserSettings, out _);
                     FilterUserSettings();
                 });
+                return true;
             }
-            catch (OperationCanceledException) { }
-            catch (Exception ex) { _logger.LogError(ex, "Failed to load User Settings."); }
+            catch (OperationCanceledException) { return false; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to load User Settings.");
+                return false;
+            }
             finally { EndTabRequest(TaxonomyTab.UserSettings, cts); }
         }
 
@@ -1292,7 +1338,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                     // Used only for operations that don't emit EntityDeletedMessage (e.g., RevertImportBatchAsync)
                     if (forceRefreshTab.HasValue)
                     {
-                        _dirtyTabs.Add(forceRefreshTab.Value);
+                        _dirtyTabs[forceRefreshTab.Value] = 0;
                         if (SelectedTab == forceRefreshTab.Value)
                             await LoadTabCoreAsync(forceRefreshTab.Value, refreshMetadata: true);
                     }
@@ -1415,8 +1461,8 @@ namespace IncomeExpenditureTracker.UI.MasterData
         [RelayCommand]
         public void UpdateUserSetting(UserSetting? setting)
         {
-            if (setting != null)
-                _broker.Send(new ShowEntityFormModalMessage(DomainEntity.UserSetting, FormMode.Update, setting.SettingKey.GetHashCode()));
+            if (setting != null && !string.IsNullOrWhiteSpace(setting.SettingKey))
+                _broker.Send(new ShowEntityFormModalMessage(DomainEntity.UserSetting, FormMode.Update, EntityKey: setting.SettingKey));
         }
 
         // =========================================================================
@@ -1460,7 +1506,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 };
 
                 foreach (var tab in impactedTabs)
-                    _dirtyTabs.Add(tab);
+                    _dirtyTabs[tab] = 0;
 
                 // Refresh immediately ONLY if the user is currently looking at an impacted tab.
                 // All other impacted tabs will lazily reload the next time the user clicks them.

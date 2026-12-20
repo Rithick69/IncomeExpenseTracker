@@ -154,6 +154,108 @@ namespace IncomeExpenditureTracker.Services.Entities
             }
         }
 
+        public async Task<Payee?> GetByIdAsync(int id, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                const string sql = "SELECT Id, Name, IsDefaultIncomeSource, CreatedDate FROM Payees WHERE Id = @Id LIMIT 1;";
+                return await _db.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                    await conn.QueryFirstOrDefaultAsync<Payee>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancelToken)), ct);
+
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to fetch payee by ID (Id={Id}).", id);
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Server-side contains search for Payee AutoCompleteBox controls (e.g., MergeFormViewModel).
+        /// Excludes <paramref name="excludeId"/> directly in SQL and caps results to <paramref name="limit"/>
+        /// so large Payee tables never bloat UI memory.
+        /// </summary>
+        public async Task<IReadOnlyList<Payee>> SearchPayeesAsync(
+            string query,
+            int? excludeId = null,
+            int limit = 25,
+            CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var trimmed = query?.Trim() ?? string.Empty;
+            int safeLimit = Math.Clamp(limit, 1, 100);
+
+            const string sql = @"
+                SELECT Id, Name, IsDefaultIncomeSource, CreatedDate
+                FROM Payees
+                WHERE (@ExcludeId IS NULL OR Id != @ExcludeId)
+                AND (@Search = '' OR Name LIKE @Pattern ESCAPE '\')
+                ORDER BY Name COLLATE NOCASE ASC
+                LIMIT @Limit;";
+
+            try
+            {
+                return await _db.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                {
+                    var rows = await conn.QueryAsync<Payee>(new CommandDefinition(
+                        sql,
+                        new
+                        {
+                            ExcludeId = excludeId,
+                            Search = trimmed,
+                            Pattern = string.IsNullOrEmpty(trimmed) ? "%" : SqlLikeHelper.ToContainsPattern(trimmed),
+                            Limit = safeLimit
+                        },
+                        cancellationToken: cancelToken));
+
+                    return (IReadOnlyList<Payee>)rows.ToList();
+                }, ct);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to search payees for query '{Query}'.", trimmed);
+                throw;
+            }
+        }
+
+        public async Task<Dictionary<string, int>> GetPayeeIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var distinct = names
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Select(n => n.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (distinct.Count == 0) return new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                const string sql = "SELECT Id, Name FROM Payees WHERE Name COLLATE NOCASE IN @Names;";
+                return await _db.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                {
+                    var rows = await conn.QueryAsync<(int Id, string Name)>(
+                        new CommandDefinition(sql, new { Names = distinct }, cancellationToken: cancelToken));
+                    return rows
+                        .GroupBy(r => r.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+                }, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to execute GetPayeeIdsByNamesAsync");
+                throw;
+            }
+        }
+
         /// <summary>
         /// Fetches a single page of Payees directly from SQLite with optional search and mapping-status filtering.
         /// Bypasses the full-table RAM cache so large Payee tables never bloat UI memory.

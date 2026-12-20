@@ -60,7 +60,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
             if (!IsUpdateMode) return;
 
@@ -84,7 +84,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 }
             }
             catch (OperationCanceledException) { /* Modal closed during init */ }
-        }
+        }, "Entity");
 
         protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);
 
@@ -107,7 +107,10 @@ namespace IncomeExpenditureTracker.UI.MasterData
             {
                 // GetOrCreateEntityAsync only accepts Name; if the user supplied a Country,
                 // persist it immediately so it is not silently discarded on Create.
-                int newEntityId = await Orchestrator.GetOrCreateEntityAsync(trimmedName, ct);
+                int newEntityId = await Orchestrator.GetOrCreateEntityAsync(
+                    trimmedName,
+                    string.IsNullOrEmpty(trimmedCountry) ? null : trimmedCountry,
+                    ct);
 
                 if (!string.IsNullOrEmpty(trimmedCountry))
                 {

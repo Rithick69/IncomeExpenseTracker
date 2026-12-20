@@ -157,6 +157,8 @@ namespace IncomeExpenditureTracker.UI.Shell
         {
             RunOnUIThread(() =>
             {
+                // Dispose any previously open modal before swapping
+                ActiveModalContent?.Dispose();
                 // Cast the EntityId safely (assuming your new ID standard is int)
                 int? formId = message.EntityId.HasValue ? (int)message.EntityId.Value : null;
 
@@ -187,9 +189,11 @@ namespace IncomeExpenditureTracker.UI.Shell
                     DomainEntity.SubCategory => formId.HasValue
                         ? ActivatorUtilities.CreateInstance<SubCategoryFormViewModel>(_serviceProvider, formId)
                         : _serviceProvider.GetRequiredService<SubCategoryFormViewModel>(),
-                    DomainEntity.UserSetting => formId.HasValue
-                        ? ActivatorUtilities.CreateInstance<UserSettingFormViewModel>(_serviceProvider, formId)
-                        : _serviceProvider.GetRequiredService<UserSettingFormViewModel>(),
+                    DomainEntity.UserSetting => !string.IsNullOrWhiteSpace(message.EntityKey)
+                        ? ActivatorUtilities.CreateInstance<UserSettingFormViewModel>(_serviceProvider, message.EntityKey)
+                        : formId.HasValue
+                            ? ActivatorUtilities.CreateInstance<UserSettingFormViewModel>(_serviceProvider, formId)
+                            : _serviceProvider.GetRequiredService<UserSettingFormViewModel>(),
                     // Add other entities here as you build them
                     _ => throw new NotImplementedException($"Form for {message.EntityType} is not registered.")
                 };

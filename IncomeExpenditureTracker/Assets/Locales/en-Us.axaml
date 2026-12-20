@@ -92,6 +92,16 @@
     <system:String x:Key="Locale_DataTaxonomy_ParentCategory">Category</system:String>
     <system:String x:Key="Locale_DataTaxonomy_ParentInstitute">Institutions</system:String>
     <system:String x:Key="Locale_DataTaxonomy_ParentTag">Tags</system:String>
+
+    <!-- Data & Taxonomy Navigation Groups & Pagination -->
+    <system:String x:Key="Locale_DataTaxonomy_Nav_GroupTaxonomy">TAXONOMY</system:String>
+    <system:String x:Key="Locale_DataTaxonomy_Nav_GroupAccounts">ACCOUNTS &amp; BANKS</system:String>
+    <system:String x:Key="Locale_DataTaxonomy_Nav_GroupAutomation">AUTOMATION</system:String>
+    <system:String x:Key="Locale_DataTaxonomy_Nav_GroupSystem">SYSTEM</system:String>
+    <system:String x:Key="Locale_Common_Refresh">Refresh</system:String>
+    <system:String x:Key="Locale_Common_RowsLabel">Rows:</system:String>
+    <system:String x:Key="Locale_Common_PrevPage">‹ Prev</system:String>
+    <system:String x:Key="Locale_Common_NextPage">Next ›</system:String>
     <!-- <system:String x:Key="Locale_DataTaxonomy_Common_Create">Create</system:String> -->
 
     <!-- Payees Tab -->

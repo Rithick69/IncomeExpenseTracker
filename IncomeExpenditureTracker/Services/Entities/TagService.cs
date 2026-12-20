@@ -418,6 +418,111 @@ public class TagService : ITagService, IDisposable
         }
     }
 
+    // TagService.cs
+    /// <summary>
+    /// Fetches a single Tag by primary key for Edit-mode form hydration without scanning the Tags table.
+    /// </summary>
+    public async Task<Tag?> GetTagByIdAsync(int id, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            const string sql = "SELECT Id, Name, SubCategoryId FROM Tags WHERE Id = @Id LIMIT 1;";
+
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                await conn.QueryFirstOrDefaultAsync<Tag>(
+                    new CommandDefinition(sql, new { Id = id }, cancellationToken: cancelToken)), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to execute GetTagByIdAsync");
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Server-side prefix/contains search for Tag AutoCompleteBox controls.
+    /// Caps results to <paramref name="limit"/> rows so thousands of tags never bloat UI memory.
+    /// </summary>
+    public async Task<IReadOnlyList<Tag>> SearchTagsAsync(string query, int limit = 25, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var trimmed = query?.Trim() ?? string.Empty;
+            int safeLimit = Math.Clamp(limit, 1, 100);
+
+            const string sql = @"
+                SELECT Id, Name, SubCategoryId
+                FROM Tags
+                WHERE (@Search = '' OR Name LIKE @Pattern ESCAPE '\')
+                ORDER BY Name COLLATE NOCASE ASC
+                LIMIT @Limit;";
+
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var rows = await conn.QueryAsync<Tag>(new CommandDefinition(
+                    sql,
+                    new
+                    {
+                        Search = trimmed,
+                        Pattern = string.IsNullOrEmpty(trimmed) ? "%" : SqlLikeHelper.ToContainsPattern(trimmed),
+                        Limit = safeLimit
+                    },
+                    cancellationToken: cancelToken));
+
+                return (IReadOnlyList<Tag>)rows.ToList();
+            }, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to execute SearchTagsAsync");
+            throw;
+        }
+    }
+
+    public async Task<Dictionary<string, int>> GetTagIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var distinct = names
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Select(n => n.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (distinct.Count == 0) return new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            const string sql = "SELECT Id, Name FROM Tags WHERE Name COLLATE NOCASE IN @Names;";
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+            {
+                var rows = await conn.QueryAsync<(int Id, string Name)>(
+                    new CommandDefinition(sql, new { Names = distinct }, cancellationToken: cancelToken));
+                return rows
+                    .GroupBy(r => r.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.OrdinalIgnoreCase);
+            }, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to execute GetTagIdsByNamesAsync");
+            throw;
+        }
+    }
+
     public async Task UpdateTagAsync(int tagId, string name, int? subCategoryId = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -693,6 +798,43 @@ public class TagService : ITagService, IDisposable
                 throw;
             }
         }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
+
+    public async Task<TagRuleHierarchyDto?> GetTagRuleByIdAsync(int ruleId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            const string sql = @"
+                SELECT
+                    tr.Id AS TagRuleId,
+                    tr.TagId AS TagId,
+                    t.Name AS TagName,
+                    tr.Keyword,
+                    s.Id AS SubCategoryId,
+                    s.Name AS SubCategoryName,
+                    c.Id AS CategoryId,
+                    c.Name AS CategoryName,
+                    tr.Priority
+                FROM TagRules tr
+                INNER JOIN Tags t ON tr.TagId = t.Id
+                LEFT JOIN SubCategories s ON t.SubCategoryId = s.Id
+                LEFT JOIN Categories c ON s.CategoryId = c.Id
+                WHERE tr.Id = @RuleId
+                LIMIT 1;";
+
+            return await _databaseService.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                await conn.QueryFirstOrDefaultAsync<TagRuleHierarchyDto>(new CommandDefinition(sql, new { RuleId = ruleId }, cancellationToken: cancelToken)), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch tag rule by ID (Id={RuleId}).", ruleId);
+            throw;
+        }
     }
 
     /// <summary>

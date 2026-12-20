@@ -17,12 +17,16 @@ public interface ITagService
     Task<int> GetOrCreateTagAsync(string name, int? subCategoryId = null, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
 
     Task<int> GetTagIdByName(string name, CancellationToken ct = default);
+    Task<Dictionary<string, int>> GetTagIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default);
     Task<List<Tag>> GetAllTags(CancellationToken ct = default);
 
     Task<PagedResult<TagHierarchyDto>> GetPagedTagsAsync(TaxonomyPageRequest request, CancellationToken ct = default);
     Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> SubCategories)> GetTagFilterMetadataAsync(
         IReadOnlyList<string>? selectedCategories = null,
         CancellationToken ct = default);
+
+    Task<Tag?> GetTagByIdAsync(int id, CancellationToken ct = default);
+    Task<IReadOnlyList<Tag>> SearchTagsAsync(string query, int limit = 25, CancellationToken ct = default);
 
     Task<IReadOnlyList<TagHierarchyDto>> GetAllTagsWithHierarchyAsync(CancellationToken ct = default);
     Task<PagedResult<TagRuleHierarchyDto>> GetPagedTagRulesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
@@ -40,6 +44,8 @@ public interface ITagService
     /// Floats tags (sets SubCategoryId = NULL) for all SubCategories under a specific Category before it is deleted.
     /// </summary>
     Task FloatTagsByCategoryAsync(int categoryId, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
+
+    Task<TagRuleHierarchyDto?> GetTagRuleByIdAsync(int ruleId, CancellationToken ct = default);
 
     // Atomic TagRule CRUD
     Task<int> AddRuleAsync(string keyword, int tagId, CancellationToken ct = default);

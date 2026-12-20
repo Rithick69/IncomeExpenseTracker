@@ -176,6 +176,20 @@ public partial class TransactionReviewViewModel : ViewModelBase
             onGroupByChanged: ApplyGroupBy,
             runOnUiThread: RunOnUIThread);
 
+        FilterBar.BatchFilter.ConfigureServerSearch(
+        async (query, ct) =>
+        {
+            var page = await _masterDataOrchestrator.GetPagedImportBatchesAsync(
+                new TaxonomyPageRequest { SearchText = query, Limit = 50, Offset = 0 }, ct);
+
+            var items = page.Items
+                .Select(b => (b.Id, $"Batch #{b.Id} - {b.FileName}"))
+                .ToList();
+
+            return (items, page.TotalCount);
+        },
+        RunOnUIThread);
+
         // Zone 3: 2-Tab Slide-In Edit Panel
         EditPanel = new TransactionEditPanelViewModel(
             broker: broker,
@@ -257,15 +271,12 @@ public partial class TransactionReviewViewModel : ViewModelBase
             var accountsTask = _masterDataOrchestrator.GetAccountDisplaysAsync();
             var payeesTask = _masterDataOrchestrator.GetAllPayeesAsync();
             var tagsTask = _masterDataOrchestrator.GetAllTagsAsync();
-            var batchesTask = _masterDataOrchestrator.GetAllImportBatchesAsync();
-            var entitiesTask = _masterDataOrchestrator.GetAllEntitiesAsync();
+            var batchesTask = _masterDataOrchestrator.GetPagedImportBatchesAsync(
+                new TaxonomyPageRequest { Limit = 50, Offset = 0 });
 
-            await Task.WhenAll(accountsTask, payeesTask, tagsTask, batchesTask, entitiesTask);
+            await Task.WhenAll(accountsTask, payeesTask, tagsTask, batchesTask);
 
             var accounts = accountsTask.Result;
-            var entityNamesById = entitiesTask.Result
-                .GroupBy(e => e.Id)
-                .ToDictionary(g => g.Key, g => g.First().Name);
 
             var nextAccountNames = accounts
                 .GroupBy(a => a.Id)
@@ -281,8 +292,8 @@ public partial class TransactionReviewViewModel : ViewModelBase
                 .GroupBy(t => t.Id)
                 .ToDictionary(g => g.Key, g => g.First().Name);
 
-            var batches = batchesTask.Result
-                .OrderByDescending(b => b.Id)
+            var batchPage = batchesTask.Result;
+            var batches = batchPage.Items
                 .Select(b => (b.Id, $"Batch #{b.Id} - {b.FileName}"))
                 .ToList();
 
@@ -300,7 +311,7 @@ public partial class TransactionReviewViewModel : ViewModelBase
                 FilterBar.PayeeFilter.SetOptions(payees.Select(p => (p.Id, p.Name)));
                 AvailableTags.ReplaceAll(tags.Select(t => t.Name));
                 FilterBar.TagFilter.SetOptions(tags.Select(t => (t.Id, t.Name)));
-                FilterBar.BatchFilter.SetOptions(batches);
+                FilterBar.BatchFilter.SetOptions(batches, batchPage.TotalCount);
             });
         }
         catch (Exception ex)

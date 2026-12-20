@@ -410,8 +410,13 @@ public class TransactionReviewViewModelTests : IDisposable
             .ReturnsAsync(new List<Payee> { new() { Id = 1, Name = "Swiggy" } });
         _masterDataMock.Setup(m => m.GetAllTagsAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Tag> { new() { Id = 1, Name = "Food" }, new() { Id = 2, Name = "Transfer" } });
-        _masterDataMock.Setup(m => m.GetAllImportBatchesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<ImportBatch> { new() { Id = 1, FileName = "jan.xlsx" } });
+        _masterDataMock.Setup(m => m.GetPagedImportBatchesAsync(
+            It.IsAny<TaxonomyPageRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new PagedResult<ImportBatch>
+                {
+                    Items = new List<ImportBatch> { new() { Id = 1, FileName = "Statement_Jan.xlsx" } },
+                    TotalCount = 1
+                });
         _masterDataMock.Setup(m => m.GetAllEntitiesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<Entity> { new() { Id = 1, Name = "HDFC" } });
         _orchestratorMock.Setup(o => o.GetTotalGlobalBalanceAsync(It.IsAny<CancellationToken>()))

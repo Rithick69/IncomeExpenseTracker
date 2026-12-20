@@ -264,7 +264,7 @@ namespace IncomeExpenditureTracker.Models
     /// <summary>
     /// Broadcast to open the dynamic Create/Update form modal (e.g., AccountFormView)
     /// </summary>
-    public record ShowEntityFormModalMessage(DomainEntity EntityType, FormMode Mode, int? EntityId = null);
+    public record ShowEntityFormModalMessage(DomainEntity EntityType, FormMode Mode, int? EntityId = null, string? EntityKey = null);
 
     /// <summary>
     /// Broadcast to open the specific Merge resolution modal.

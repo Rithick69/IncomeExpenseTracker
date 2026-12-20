@@ -70,13 +70,6 @@ public interface IMasterDataOrchestrator
     /// </summary>
     Task<IEnumerable<TagRuleHierarchyDto>> GetAllTagRulesWithHierarchyAsync(CancellationToken ct = default);
 
-
-    // Add to Synonym Management Region:
-    /// <summary>
-    /// Retrieves all synonyms enriched with their assigned category string.
-    /// </summary>
-    Task<IEnumerable<SynonymsHierarchyDto>> GetAllSynonymsWithHierarchyAsync(CancellationToken ct = default);
-
     #endregion
 
     // =========================================================================
@@ -149,6 +142,12 @@ public interface IMasterDataOrchestrator
     /// </summary>
     Task DeleteTagSafeAsync(int tagId, CancellationToken ct = default);
 
+
+    Task<Tag?> GetTagByIdAsync(int id, CancellationToken ct = default);
+    Task<IReadOnlyList<Tag>> SearchTagsAsync(string query, int limit = 25, CancellationToken ct = default);
+
+    Task<Dictionary<string, int>> GetTagIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default);
+
     #endregion
 
     // =========================================================================
@@ -166,6 +165,8 @@ public interface IMasterDataOrchestrator
     Task<PagedResult<TagRuleHierarchyDto>> GetPagedTagRulesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetDistinctRuleTagNamesAsync(CancellationToken ct = default);
 
+    Task<TagRuleHierarchyDto?> GetTagRuleByIdAsync(int ruleId, CancellationToken ct = default);
+
     #endregion
 
     // =========================================================================
@@ -175,7 +176,7 @@ public interface IMasterDataOrchestrator
     #region Entity Management
 
     Task<List<Entity>> GetAllEntitiesAsync(CancellationToken ct = default);
-    Task<int> GetOrCreateEntityAsync(string name, CancellationToken ct = default);
+    Task<int> GetOrCreateEntityAsync(string name, string? country = null, CancellationToken ct = default);
     Task UpdateEntityAsync(Entity entity, CancellationToken ct = default);
 
     /// <summary>
@@ -224,6 +225,7 @@ public interface IMasterDataOrchestrator
     Task AddSynonymAsync(Synonyms synonym, CancellationToken ct = default);
     Task UpdateSynonymAsync(Synonyms synonym, CancellationToken ct = default);
     Task DeleteSynonymAsync(int id, CancellationToken ct = default);
+    Task<SynonymsHierarchyDto?> GetSynonymByIdAsync(int id, CancellationToken ct = default);
 
     Task<PagedResult<SynonymsHierarchyDto>> GetPagedSynonymsAsync(TaxonomyPageRequest request, CancellationToken ct = default);
     Task<(IReadOnlyList<string> Categories, IReadOnlyList<string> FieldTypes)> GetSynonymFilterMetadataAsync(string? category = null, CancellationToken ct = default);
@@ -253,7 +255,12 @@ public interface IMasterDataOrchestrator
     Task AddPayeeMappingAsync(string cleanedDescription, int payeeId, CancellationToken ct = default);
     Task MergePayeesAsync(int targetPayeeId, List<int> sourcePayeeIds, CancellationToken ct = default);
 
+    Task<Payee?> GetPayeeByIdAsync(int id, CancellationToken ct = default);
+
     Task<PagedResult<Payee>> GetPagedPayeesAsync(TaxonomyPageRequest request, CancellationToken ct = default);
+    Task<IReadOnlyList<Payee>> SearchPayeesAsync(string query, int? excludeId = null, int limit = 25, CancellationToken ct = default);
+
+    Task<Dictionary<string, int>> GetPayeeIdsByNamesAsync(IEnumerable<string> names, CancellationToken ct = default);
 
     #endregion
 }

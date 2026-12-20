@@ -25,10 +25,10 @@ public class StagingReviewModalViewModelTests : IDisposable
     {
         ViewModelBase.IsTestEnvironment = true;
 
-        _masterDataMock.Setup(m => m.GetAllTagsAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Tag> { new() { Id = 1, Name = "Food" }, new() { Id = 2, Name = "Transfer" } });
-        _masterDataMock.Setup(m => m.GetAllPayeesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<Payee> { new() { Id = 10, Name = "Swiggy" } });
+        _masterDataMock.Setup(m => m.GetTagIdsByNamesAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { { "Food", 1 }, { "Transfer", 2 } });
+        _masterDataMock.Setup(m => m.GetPayeeIdsByNamesAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { { "Swiggy", 10 } });
 
         _vm = new StagingReviewModalViewModel(
             _orchestratorMock.Object,

@@ -200,6 +200,36 @@ public class SynonymService : ISynonymService, IDisposable
         }
     }
 
+    public async Task<SynonymsHierarchyDto?> GetByIdAsync(int id, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            const string sql = @"
+                SELECT
+                    Id AS SynonymsId,
+                    Synonym AS SynonymName,
+                    FieldType,
+                    Category AS CategoryName,
+                    Priority
+                FROM Synonyms
+                WHERE Id = @Id
+                LIMIT 1;";
+
+            return await _database.ExecuteWithRetryAsync(async (conn, cancelToken) =>
+                await conn.QueryFirstOrDefaultAsync<SynonymsHierarchyDto>(new CommandDefinition(sql, new { Id = id }, cancellationToken: cancelToken)), ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to fetch synonym by ID (Id={Id}).", id);
+            throw;
+        }
+    }
+
     /// <summary>
     /// Serves category-scoped synonyms from an immutable in-memory RAM snapshot in O(1) time .
     /// Eliminates SQLite disk I/O during high-volume parsing and concurrent workbook staging .

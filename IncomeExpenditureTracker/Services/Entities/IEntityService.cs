@@ -11,7 +11,8 @@ namespace IncomeExpenditureTracker.Services.Entities;
 
 public interface IEntityService
 {
-    Task<int> GetOrCreateEntity(string name, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
+    // IEntityService.cs
+    Task<int> GetOrCreateEntity(string name, string? country = null, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
     Task<List<Entity>> GetAllEntities(CancellationToken ct = default);
     Task UpdateEntity(Entity entity, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);
     Task DeleteEntity(int entityId, IDbConnection? conn = null, IDbTransaction? tx = null, CancellationToken ct = default);

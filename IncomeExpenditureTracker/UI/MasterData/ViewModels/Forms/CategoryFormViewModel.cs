@@ -46,7 +46,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         }
 
         [RelayCommand]
-        public async Task InitializeAsync()
+        public Task InitializeAsync() => RunInitializeAsync(async ct =>
         {
             if (!IsUpdateMode) return;
 
@@ -68,7 +68,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 }
             }
             catch (OperationCanceledException) { /* Modal closed during init */ }
-        }
+        }, "Category");
 
         // Base class CanExecuteSave() already enforces !IsSaving && !IsValidating && !HasErrors.
         protected override bool CanSave() => !string.IsNullOrWhiteSpace(Name);
