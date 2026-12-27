@@ -3,62 +3,104 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:IncomeExpenditureTracker.UI.MasterData"
-             mc:Ignorable="d" d:DesignWidth="400" d:DesignHeight="300"
+             mc:Ignorable="d" d:DesignWidth="460" d:DesignHeight="360"
              x:Class="IncomeExpenditureTracker.UI.MasterData.TagRuleFormView"
              x:DataType="vm:TagRuleFormViewModel"
-             Width="400">
+             Width="460"
+             Background="Transparent">
 
-    <UserControl.Styles>
-        <Style Selector="UserControl">
-            <Setter Property="Background" Value="Transparent" />
-        </Style>
-        <Style Selector="AutoCompleteBox">
-            <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
-            <Setter Property="CornerRadius" Value="6" />
-        </Style>
-    </UserControl.Styles>
+    <Border Classes="Card ModalCard">
 
-    <Border Classes="Card" Background="{DynamicResource BackgroundSecondary}" Padding="32">
-        <Grid RowDefinitions="Auto, Auto, Auto, Auto" RowSpacing="20">
+        <Grid RowDefinitions="Auto, *, Auto">
 
-            <!-- Header -->
-            <TextBlock Grid.Row="0"
-                       Text="{DynamicResource Locale_Forms_TagRule_Title}"
-                       Classes="DisplayNumber"
-                       FontSize="24"
-                       Margin="0,0,0,8"/>
+            <!-- ==================== HEADER ==================== -->
+            <Border Grid.Row="0" Classes="ModalHeader">
+                <Grid ColumnDefinitions="*, Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="{DynamicResource Locale_Forms_TagRule_Title}"
+                               Classes="DisplayNumber"
+                               FontSize="22"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Command="{Binding CancelCommand}"
+                            Classes="ClearInputBtn"
+                            ToolTip.Tip="{DynamicResource Locale_Common_Close}">
+                        <TextBlock Text="✕" FontSize="14" Foreground="{DynamicResource TextSecondary}" />
+                    </Button>
+                </Grid>
+            </Border>
 
-            <!-- Row 1: Keyword -->
-            <StackPanel Grid.Row="1" Spacing="8">
-                <TextBlock Text="{DynamicResource Locale_Forms_TagRule_Keyword}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                <TextBox Text="{Binding Keyword, Mode=TwoWay}" Watermark="{DynamicResource Locale_Forms_TagRule_KeywordWatermark}"/>
-            </StackPanel>
+            <!-- ==================== FORM BODY ==================== -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="520">
+                <StackPanel Spacing="16" Margin="24,20">
 
-            <!-- Row 2: Tag -->
-            <StackPanel Grid.Row="2" Spacing="8">
-                <TextBlock Text="{DynamicResource Locale_Forms_TagRule_Tag}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                <AutoCompleteBox Text="{Binding TagName, Mode=TwoWay}"
-                                 ItemsSource="{Binding AvailableTags}"
-                                 MinimumPrefixLength="1"
-                                 FilterMode="None"
-                                 MaxDropDownHeight="200"
-                                 Watermark="{DynamicResource Locale_Forms_TagRule_TagWatermark}"
-                                 GotFocus="OnDropDownFocus"/>
-            </StackPanel>
+                    <!-- Keyword -->
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Locale_Forms_TagRule_Keyword}" Classes="FieldLabel" />
+                        <TextBox Classes="FormInput"
+                                 Text="{Binding Keyword, Mode=TwoWay}"
+                                 Watermark="{DynamicResource Locale_Forms_TagRule_KeywordWatermark}">
+                            <TextBox.InnerRightContent>
+                                <Button Classes="ClearInputBtn"
+                                        Command="{Binding ClearFieldCommand}"
+                                        CommandParameter="Keyword"
+                                        Margin="0,6,6,0"
+                                        ZIndex="2"
+                                        IsVisible="{Binding Keyword, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                        ToolTip.Tip="{DynamicResource Locale_Common_ClearLabel}">
+                                    <TextBlock Text="✕" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                                </Button>
+                            </TextBox.InnerRightContent>
+                        </TextBox>
+                    </StackPanel>
 
-            <!-- Action Bar -->
-            <StackPanel Grid.Row="3"
-                        Orientation="Horizontal" HorizontalAlignment="Right" Spacing="12" Margin="0,12,0,0">
-                <Button Content="{DynamicResource Locale_Global_Button_Cancel}"
-                        Command="{Binding CancelCommand}"
-                        Background="Transparent"
-                        Foreground="{DynamicResource TextSecondary}"/>
+                    <!-- Target Tag -->
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Locale_Forms_TagRule_Tag}" Classes="FieldLabel" />
+                        <Grid>
+                            <AutoCompleteBox Classes="FormAutoComplete"
+                                             Text="{Binding TagName, Mode=TwoWay}"
+                                             ItemsSource="{Binding AvailableTags}"
+                                             MinimumPrefixLength="1"
+                                             FilterMode="None"
+                                             MaxDropDownHeight="200"
+                                             Watermark="{DynamicResource Locale_Forms_TagRule_TagWatermark}"
+                                             GotFocus="OnDropDownFocus" />
+                            <Button Classes="ClearInputBtn"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Margin="0,6,6,0"
+                                    ZIndex="2"
+                                    Command="{Binding ClearFieldCommand}"
+                                    CommandParameter="TagName"
+                                    IsVisible="{Binding TagName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                    ToolTip.Tip="{DynamicResource Locale_Common_ClearLabel}">
+                                <TextBlock Text="✕" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            </Button>
+                        </Grid>
+                    </StackPanel>
 
-                <Button Content="{DynamicResource Locale_Forms_TagRule_Save}"
-                        Classes="Primary"
-                        Command="{Binding SaveCommand}"/>
-            </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ==================== FOOTER ==================== -->
+            <Border Grid.Row="2"
+                    Classes="ModalFooter">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <Button Content="{DynamicResource Locale_Global_Button_Cancel}"
+                            Command="{Binding CancelCommand}"
+                            Classes="Secondary"
+                            Foreground="{DynamicResource TextSecondary}"
+                            Cursor="Hand" />
+
+                    <Button Content="{DynamicResource Locale_Forms_TagRule_Save}"
+                            Classes="Primary"
+                            Padding="18,8"
+                            CornerRadius="6"
+                            Command="{Binding SaveCommand}" />
+                </StackPanel>
+            </Border>
+
         </Grid>
     </Border>
 </UserControl>

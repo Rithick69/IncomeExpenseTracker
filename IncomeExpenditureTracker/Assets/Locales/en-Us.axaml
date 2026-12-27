@@ -102,6 +102,7 @@
     <system:String x:Key="Locale_Common_RowsLabel">Rows:</system:String>
     <system:String x:Key="Locale_Common_PrevPage">‹ Prev</system:String>
     <system:String x:Key="Locale_Common_NextPage">Next ›</system:String>
+    <system:String x:Key="Locale_Common_ClearLabel">Clear</system:String>
     <!-- <system:String x:Key="Locale_DataTaxonomy_Common_Create">Create</system:String> -->
 
     <!-- Payees Tab -->

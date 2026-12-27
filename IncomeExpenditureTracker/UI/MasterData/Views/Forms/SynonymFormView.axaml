@@ -3,82 +3,129 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="clr-namespace:IncomeExpenditureTracker.UI.MasterData"
-             mc:Ignorable="d" d:DesignWidth="450" d:DesignHeight="450"
+             mc:Ignorable="d" d:DesignWidth="460" d:DesignHeight="480"
              x:Class="IncomeExpenditureTracker.UI.MasterData.SynonymFormView"
              x:DataType="vm:SynonymFormViewModel"
-             Width="450">
+             Width="460"
+             Background="Transparent">
 
-   <UserControl.Styles>
-        <Style Selector="UserControl">
-            <Setter Property="Background" Value="Transparent" />
-        </Style>
+    <Border Classes="Card ModalCard">
 
-        <!-- Optional: Forces AutoCompleteBox to look slightly more like a dropdown -->
-        <Style Selector="AutoCompleteBox">
-            <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
-            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
-            <Setter Property="CornerRadius" Value="6" />
-        </Style>
-    </UserControl.Styles>
+        <Grid RowDefinitions="Auto, *, Auto">
 
-    <Border Classes="Card" Background="{DynamicResource BackgroundSecondary}" Padding="24">
-        <Grid RowDefinitions="Auto, Auto, Auto, Auto, Auto, Auto, Auto">
+            <!-- ==================== HEADER ==================== -->
+            <Border Grid.Row="0" Classes="ModalHeader">
+                <Grid ColumnDefinitions="*, Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="{DynamicResource Locale_Forms_Synonym_Title}"
+                               Classes="DisplayNumber"
+                               FontSize="22"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Command="{Binding CancelCommand}"
+                            Classes="ClearInputBtn"
+                            ToolTip.Tip="{DynamicResource Locale_Common_Close}">
+                        <TextBlock Text="✕" FontSize="14" Foreground="{DynamicResource TextSecondary}" />
+                    </Button>
+                </Grid>
+            </Border>
 
-            <!-- Header -->
-            <TextBlock Grid.Row="0"
-                       Text="{DynamicResource Locale_Forms_Synonym_Title}"
-                       Classes="DisplayNumber"
-                       FontSize="24"
-                       Margin="0,0,0,24"/>
+            <!-- ==================== FORM BODY ==================== -->
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="520">
+                <StackPanel Spacing="16" Margin="24,18,24,20">
 
-            <!-- Helper Text for Mutual Exclusion -->
-            <TextBlock Grid.Row="1"
-                       Text="{DynamicResource Locale_Forms_Synonym_HelperText}"
-                       Foreground="{DynamicResource TextSecondary}"
-                       FontStyle="Italic"
-                       FontSize="13"
-                       TextWrapping="Wrap"
-                       Margin="0,0,0,8"/>
+                    <!-- Helper Callout -->
+                    <Border Classes="FormCallout">
+                        <TextBlock Text="{DynamicResource Locale_Forms_Synonym_HelperText}"
+                                   Foreground="{DynamicResource TextSecondary}"
+                                   FontSize="12.5"
+                                   TextWrapping="Wrap" />
+                    </Border>
 
-            <!-- Name Field -->
-            <TextBlock Grid.Row="2"
-                       Text="{DynamicResource Locale_Forms_Synonym_Name}"
-                       FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextPrimary}"
-                       Margin="0,0,0,8"/>
-            <TextBox Grid.Row="3"
-                     Text="{Binding SynonymName, Mode=TwoWay}"
-                     Watermark="{DynamicResource Locale_Forms_Synonym_NameWatermark}"
-                     Margin="0,0,0,16"/>
+                    <!-- Synonym Name -->
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Locale_Forms_Synonym_Name}" Classes="FieldLabel" />
+                        <TextBox Classes="FormInput"
+                                 Text="{Binding SynonymName, Mode=TwoWay}"
+                                 Watermark="{DynamicResource Locale_Forms_Synonym_NameWatermark}">
+                            <TextBox.InnerRightContent>
+                                <Button Classes="ClearInputBtn"
+                                        Command="{Binding ClearFieldCommand}"
+                                        CommandParameter="SynonymName"
+                                        Margin="0,6,6,0"
+                                        ZIndex="2"
+                                        IsVisible="{Binding SynonymName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                        ToolTip.Tip="{DynamicResource Locale_Common_ClearLabel}">
+                                    <TextBlock Text="✕" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                                </Button>
+                            </TextBox.InnerRightContent>
+                        </TextBox>
+                    </StackPanel>
 
-            <StackPanel Grid.Row="4" Spacing="8" Margin="0,0,0,16">
-                <TextBlock Text="{DynamicResource Locale_Forms_Synonym_CatgType}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                <ComboBox ItemsSource="{Binding AvailableCategoryTypes}"
-                          SelectedItem="{Binding CategoryTypeName, Mode=TwoWay}"
-                          PlaceholderText="{DynamicResource Locale_Forms_Synonym_CatgTypeWatermark}"
-                          HorizontalAlignment="Stretch"/>
-            </StackPanel>
+                    <!-- Category Type -->
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Locale_Forms_Synonym_CatgType}" Classes="FieldLabel" />
+                        <Grid ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                            <ComboBox Grid.Column="0"
+                                      Classes="FormCombo"
+                                      ItemsSource="{Binding AvailableCategoryTypes}"
+                                      SelectedItem="{Binding CategoryTypeName, Mode=TwoWay}"
+                                      PlaceholderText="{DynamicResource Locale_Forms_Synonym_CatgTypeWatermark}" />
+                            <Button Grid.Column="1"
+                                    Classes="ClearInputBtn"
+                                    Command="{Binding ClearFieldCommand}"
+                                    CommandParameter="CategoryTypeName"
+                                    Margin="0,6,6,0"
+                                    ZIndex="2"
+                                    IsVisible="{Binding CategoryTypeName, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                    ToolTip.Tip="{DynamicResource Locale_Common_ClearLabel}">
+                                <TextBlock Text="✕" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            </Button>
+                        </Grid>
+                    </StackPanel>
 
-            <StackPanel Grid.Row="5" Spacing="8" Margin="0,0,0,24">
-                <TextBlock Text="{DynamicResource Locale_Forms_Synonym_FieldType}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
-                <ComboBox ItemsSource="{Binding AvailableFieldTypes}"
-                          SelectedItem="{Binding FieldType, Mode=TwoWay}"
-                          PlaceholderText="{DynamicResource Locale_Forms_Synonym_FieldTypeWatermark}"
-                          HorizontalAlignment="Stretch"/>
-            </StackPanel>
+                    <!-- Field Type -->
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource Locale_Forms_Synonym_FieldType}" Classes="FieldLabel" />
+                        <Grid ColumnDefinitions="*, Auto" ColumnSpacing="6">
+                            <ComboBox Grid.Column="0"
+                                      Classes="FormCombo"
+                                      ItemsSource="{Binding AvailableFieldTypes}"
+                                      SelectedItem="{Binding FieldType, Mode=TwoWay}"
+                                      PlaceholderText="{DynamicResource Locale_Forms_Synonym_FieldTypeWatermark}" />
+                            <Button Grid.Column="1"
+                                    Classes="ClearInputBtn"
+                                    Command="{Binding ClearFieldCommand}"
+                                    CommandParameter="FieldType"
+                                    Margin="0,6,6,0"
+                                    ZIndex="2"
+                                    IsVisible="{Binding FieldType, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                    ToolTip.Tip="{DynamicResource Locale_Common_ClearLabel}">
+                                <TextBlock Text="✕" FontSize="11" Foreground="{DynamicResource TextSecondary}" />
+                            </Button>
+                        </Grid>
+                    </StackPanel>
 
-            <!-- Action Bar -->
-            <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="16">
+                </StackPanel>
+            </ScrollViewer>
 
-                <Button Content="{DynamicResource Locale_Global_Button_Cancel}"
-                        Command="{Binding CancelCommand}"
-                        Background="Transparent"
-                        Foreground="{DynamicResource TextSecondary}"/>
+            <!-- ==================== FOOTER ==================== -->
+            <Border Grid.Row="2"
+                    Classes="ModalFooter">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <Button Content="{DynamicResource Locale_Global_Button_Cancel}"
+                            Command="{Binding CancelCommand}"
+                            Classes="Secondary"
+                            Foreground="{DynamicResource TextSecondary}"
+                            Cursor="Hand" />
 
-                <Button Content="{DynamicResource Locale_Forms_Synonym_Save}"
-                        Classes="Primary"
-                        Command="{Binding SaveCommand}"/>
-            </StackPanel>
+                    <Button Content="{DynamicResource Locale_Forms_Synonym_Save}"
+                            Classes="Primary"
+                            Padding="18,8"
+                            CornerRadius="6"
+                            Command="{Binding SaveCommand}" />
+                </StackPanel>
+            </Border>
 
         </Grid>
     </Border>

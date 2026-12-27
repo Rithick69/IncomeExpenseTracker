@@ -1,184 +1,401 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- GLOBAL WINDOW STYLE -->
+    <!-- =========================================================================
+         1. GLOBAL WINDOW & SURFACES
+         ========================================================================= -->
     <Style Selector="Window">
-        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}"/>
-        <Setter Property="FontFamily" Value="{DynamicResource InterFont}"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="FontFamily" Value="{DynamicResource InterFont}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
     </Style>
 
-    <!-- UI COMPONENT: DATA CARDS -->
     <Style Selector="Border.Card">
-        <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}"/>
-        <Setter Property="CornerRadius" Value="12"/>
-        <Setter Property="Padding" Value="20"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
-        <Setter Property="BorderThickness" Value="1"/>
-        <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}"/>
+        <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="20" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BoxShadow" Value="{DynamicResource CardShadow}" />
     </Style>
 
-    <!-- UI COMPONENT: PRIMARY BUTTONS -->
+    <Style Selector="FlyoutPresenter">
+        <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Padding" Value="10" />
+    </Style>
+
+    <!-- =========================================================================
+         2. TYPOGRAPHY
+         ========================================================================= -->
+    <Style Selector="TextBlock.DisplayNumber">
+        <Setter Property="Foreground" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="FontSize" Value="36" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="LetterSpacing" Value="-0.5" />
+    </Style>
+
+    <Style Selector="TextBlock.H1">
+        <Setter Property="FontSize" Value="20" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <Style Selector="TextBlock.H2">
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <Style Selector="TextBlock.H3">
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <Style Selector="TextBlock.Subtitle">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    </Style>
+
+    <Style Selector="TextBlock.HelperText">
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    </Style>
+
+    <Style Selector="TextBlock.FormLabel, TextBlock.FieldLabel">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Margin" Value="0,0,0,6" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <!-- =========================================================================
+         3. BUTTONS (Primary, Secondary, Danger, Page, Icon, Clear, FAB)
+         ========================================================================= -->
     <Style Selector="Button.Primary">
-        <Setter Property="Background" Value="{DynamicResource AccentIndigo}"/>
-        <Setter Property="Foreground" Value="#FFFFFF"/>
-        <Setter Property="CornerRadius" Value="8"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Padding" Value="16,10"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="Background" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="16,9" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.Primary:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AccentIndigoHover}"/>
-        <Setter Property="TextBlock.Foreground" Value="#FFFFFF"/>
+        <Setter Property="Background" Value="{DynamicResource AccentIndigoHover}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}" />
+    </Style>
+    <Style Selector="Button.Primary:disabled /template/ ContentPresenter">
+        <Setter Property="Opacity" Value="0.45" />
     </Style>
 
     <Style Selector="Button.Secondary">
-        <Setter Property="CornerRadius" Value="8"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Padding" Value="16,10"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="16,9" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.Secondary:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="Button.Secondary:disabled /template/ ContentPresenter">
+        <Setter Property="Opacity" Value="0.45" />
     </Style>
 
-    <!-- UI COMPONENT: TEXTBOX & COMBOBOX (Form Inputs) -->
-    <Style Selector="TextBox, ComboBox, DropDownButton">
-        <Setter Property="CornerRadius" Value="6"/>
-        <Setter Property="Padding" Value="12,8"/>
-        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-
-    <!-- UI COMPONENT: DROPDOWN BUTTON HOVER & PRESSED OVERRIDES -->
-
-    <!-- HOVER STATE: Keep background static, highlight only the border -->
-    <Style Selector="DropDownButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}"/>
-        <!-- A slightly brighter border for the hover highlight -->
-        <Setter Property="BorderBrush" Value="{DynamicResource TextSecondary}"/>
-        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-
-    <!-- PRESSED / FLYOUT OPEN STATE: Revert border to normal, keep background static -->
-    <Style Selector="DropDownButton:pressed /template/ ContentPresenter#PART_ContentPresenter, DropDownButton:flyout-open /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
-        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-
-    <!-- UI COMPONENT: DATAGRID (Tabular Numerals Enforced) -->
-    <Style Selector="DataGrid">
-        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-        <!-- Enforces tabular lining for numbers so columns of currency align perfectly -->
-        <Setter Property="FontFeatures" Value="tnum"/>
-    </Style>
-    <Style Selector="DataGridColumnHeader">
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
-        <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}"/>
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}"/>
-        <Setter Property="BorderThickness" Value="0,0,1,1"/>
-        <Setter Property="SeparatorBrush" Value="{DynamicResource BorderSubtle}"/>
-        <Setter Property="AreSeparatorsVisible" Value="True"/>
-        <Setter Property="Padding" Value="10,8"/>
-    </Style>
-
-    <!-- TYPOGRAPHY: DASHBOARD NUMBERS -->
-    <Style Selector="TextBlock.DisplayNumber">
-        <Setter Property="Foreground" Value="{DynamicResource AccentIndigo}"/>
-        <Setter Property="FontSize" Value="36"/>
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="LetterSpacing" Value="-0.5"/>
-    </Style>
-
-    <!-- TYPOGRAPHY: SEMANTIC HEADERS -->
-    <Style Selector="TextBlock.H1">
-        <Setter Property="FontSize" Value="20"/>
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-    <Style Selector="TextBlock.H2">
-        <Setter Property="FontSize" Value="16"/>
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-    <Style Selector="TextBlock.H3">
-        <Setter Property="FontSize" Value="13"/>
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-    <Style Selector="TextBlock.Subtitle">
-        <Setter Property="FontSize" Value="12"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
-    </Style>
-    <Style Selector="TextBlock.HelperText">
-        <Setter Property="FontSize" Value="11"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
-    </Style>
-
-    <!-- TYPOGRAPHY: FORM LABELS -->
-    <Style Selector="TextBlock.FormLabel">
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="FontSize" Value="12"/>
-        <Setter Property="Margin" Value="0,0,0,6"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-
-    <!-- UI COMPONENT: GHOST/ICON BUTTONS (e.g., Close 'X', transparent clear buttons) -->
-    <Style Selector="Button.GhostIcon">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Padding" Value="8,4"/>
-    </Style>
-    <Style Selector="Button.GhostIcon:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="Transparent"/>
-        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}"/>
-    </Style>
-
-    <!-- UI COMPONENT: DANGER BUTTONS (Revert Batch, Revert Split, Discard All) -->
     <Style Selector="Button.Danger">
-        <Setter Property="Background" Value="{DynamicResource TextDanger}"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
-        <Setter Property="CornerRadius" Value="8"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Padding" Value="16,10"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="Background" Value="{DynamicResource TextDanger}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="16,9" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.Danger:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource TextDangerHover}"/>
-        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}"/>
+        <Setter Property="Background" Value="{DynamicResource TextDangerHover}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}" />
+    </Style>
+    <Style Selector="Button.Danger:disabled /template/ ContentPresenter">
+        <Setter Property="Opacity" Value="0.45" />
     </Style>
 
-    <!-- UI COMPONENT: FLOATING ACTION BUTTON (e.g., Scroll-to-Top) -->
+    <Style Selector="Button.PageBtn">
+        <Setter Property="Padding" Value="12,7" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.PageBtn:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TextSecondary}" />
+    </Style>
+    <Style Selector="Button.PageBtn:disabled /template/ ContentPresenter">
+        <Setter Property="Opacity" Value="0.4" />
+    </Style>
+
+    <!-- Transparent Icon & Clear Buttons (Prevents grey box when disabled) -->
+    <Style Selector="Button.GhostIcon, Button.IconAction">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="6,4" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.GhostIcon:pointerover /template/ ContentPresenter, Button.IconAction:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="Button.GhostIcon:disabled /template/ ContentPresenter, Button.IconAction:disabled /template/ ContentPresenter">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Opacity" Value="0.28" />
+    </Style>
+
+    <Style Selector="Button.ClearInputBtn">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="6,4" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Cursor" Value="Hand" />
+        <Setter Property="IsTabStop" Value="False" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.ClearInputBtn:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
     <Style Selector="Button.FloatingFab">
-        <Setter Property="Background" Value="{DynamicResource AccentIndigo}"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}"/>
-        <Setter Property="Width" Value="42"/>
-        <Setter Property="Height" Value="42"/>
-        <Setter Property="CornerRadius" Value="21"/>
-        <Setter Property="FontSize" Value="16"/>
-        <Setter Property="FontWeight" Value="Bold"/>
-        <Setter Property="Padding" Value="0"/>
-        <Setter Property="HorizontalContentAlignment" Value="Center"/>
-        <Setter Property="VerticalContentAlignment" Value="Center"/>
-        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Background" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextOnAccent}" />
+        <Setter Property="Width" Value="42" />
+        <Setter Property="Height" Value="42" />
+        <Setter Property="CornerRadius" Value="21" />
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.FloatingFab:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="{DynamicResource AccentIndigoHover}"/>
-        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}"/>
+        <Setter Property="Background" Value="{DynamicResource AccentIndigoHover}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextOnAccent}" />
     </Style>
 
-    <!-- UI COMPONENT: VALIDATION ERROR HIGHLIGHTS & INLINE MESSAGES -->
+    <!-- =========================================================================
+         4. FORM INPUTS, DROPDOWNS & VALIDATION
+         ========================================================================= -->
+    <Style Selector="TextBox, ComboBox, DropDownButton, AutoCompleteBox">
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <Style Selector="TextBox, ComboBox, DropDownButton">
+        <Setter Property="Padding" Value="12,8" />
+    </Style>
+
+    <Style Selector="TextBox.FormInput, ComboBox.FormCombo, AutoCompleteBox.FormAutoComplete">
+        <Setter Property="MinHeight" Value="38" />
+    </Style>
+
+    <Style Selector="ComboBox.FormCombo">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+
+    <!-- Reserve right padding inside AutoCompleteBox so text never overlaps inline clear button -->
+    <Style Selector="AutoCompleteBox.FormAutoComplete /template/ TextBox#PART_TextBox">
+        <Setter Property="Padding" Value="12,8,34,8" />
+    </Style>
+
+    <!-- Indigo Focus Ring -->
+    <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
+    </Style>
+
+    <!-- DropDownButton Hover & Open States -->
+    <Style Selector="DropDownButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="DropDownButton:pressed /template/ ContentPresenter#PART_ContentPresenter, DropDownButton:flyout-open /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+
+    <!-- Multi-Select Filter DropDownButton -->
+    <Style Selector="DropDownButton.FilterBtn">
+        <Setter Property="MinWidth" Value="155" />
+        <Setter Property="Height" Value="36" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="DropDownButton.FilterBtn.ActiveFilter /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource RowSelectionBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
+    </Style>
+
+    <!-- Validation Error Highlights -->
     <Style Selector="TextBox.Error, ComboBox.Error, AutoCompleteBox.Error, DatePicker.Error">
         <Setter Property="BorderBrush" Value="{DynamicResource TextDanger}" />
         <Setter Property="BorderThickness" Value="2" />
     </Style>
     <Style Selector="TextBlock.ErrorText">
-        <Setter Property="FontSize" Value="11"/>
-        <Setter Property="Foreground" Value="{DynamicResource TextDanger}"/>
-        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Foreground" Value="{DynamicResource TextDanger}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- =========================================================================
+         5. MODAL & FORM SHELLS
+         ========================================================================= -->
+    <Style Selector="Border.ModalCard">
+        <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+
+    <Style Selector="Border.ModalHeader">
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
+        <Setter Property="Padding" Value="24,18" />
+    </Style>
+
+    <Style Selector="Border.ModalFooter">
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="0,1,0,0" />
+        <Setter Property="CornerRadius" Value="0,0,12,12" />
+        <Setter Property="Padding" Value="24,14" />
+    </Style>
+
+    <Style Selector="Border.FormCallout">
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="BorderThickness" Value="3,0,0,0" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="12,10" />
+    </Style>
+
+    <Style Selector="Border.ReadOnlyField">
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="12,9" />
+    </Style>
+
+    <!-- =========================================================================
+         6. WORKSPACE SIDE NAVIGATION & BADGES
+         ========================================================================= -->
+    <Style Selector="Border.NavDivider">
+        <Setter Property="Height" Value="1" />
+        <Setter Property="Background" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="Opacity" Value="0.6" />
+        <Setter Property="Margin" Value="8,12,8,4" />
+    </Style>
+
+    <Style Selector="TextBlock.NavSectionHeader">
+        <Setter Property="FontSize" Value="10.5" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="Opacity" Value="0.65" />
+        <Setter Property="Margin" Value="10,10,10,6" />
+        <Setter Property="LetterSpacing" Value="1.3" />
+    </Style>
+
+    <Style Selector="Button.NavItem">
+        <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <Setter Property="HorizontalContentAlignment" Value="Left" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="3,0,0,0" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="14,9" />
+        <Setter Property="Margin" Value="2,1" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.NavItem:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource RowHoverBackground}" />
+        <Setter Property="TextBlock.Foreground" Value="{DynamicResource TextPrimary}" />
+    </Style>
+    <Style Selector="Button.NavItem.Active">
+        <Setter Property="Background" Value="{DynamicResource RowSelectionBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style Selector="Border.CountBadge">
+        <Setter Property="Background" Value="{DynamicResource RowSelectionBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="10,3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <!-- =========================================================================
+         7. DATAGRID (Tabular Numerals + Rounded Container + Split-Row Styling)
+         ========================================================================= -->
+    <Style Selector="Border.TableContainer">
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="ClipToBounds" Value="True" />
+    </Style>
+
+    <Style Selector="DataGrid">
+        <Setter Property="Background" Value="{DynamicResource BackgroundPrimary}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        <Setter Property="FontFeatures" Value="tnum" />
+    </Style>
+
+    <Style Selector="DataGrid.TaxonomyGrid">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="GridLinesVisibility" Value="Horizontal" />
+        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="HeadersVisibility" Value="Column" />
+        <Setter Property="CanUserResizeColumns" Value="False" />
+        <Setter Property="RowHeight" Value="42" />
+        <Setter Property="HorizontalScrollBarVisibility" Value="Auto" />
+    </Style>
+
+    <Style Selector="DataGridColumnHeader">
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="MinHeight" Value="38" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+        <Setter Property="Background" Value="{DynamicResource BackgroundSecondary}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="BorderThickness" Value="0,0,1,1" />
+        <Setter Property="SeparatorBrush" Value="{DynamicResource BorderSubtle}" />
+        <Setter Property="AreSeparatorsVisible" Value="True" />
+        <Setter Property="Padding" Value="12,8" />
     </Style>
 
     <!-- Muted Indigo DataGrid Row Hover & Selection -->
@@ -202,7 +419,7 @@
         <Setter Property="Opacity" Value="1" />
     </Style>
 
-    <!-- Expanded Split Child Rows: Subtle surface tint + full-width bottom Indigo line on the last child (L-border) -->
+    <!-- Expanded Split Child Rows -->
     <Style Selector="DataGridRow.SplitChild:not(:selected):not(:pointerover) /template/ Rectangle#BackgroundRectangle">
         <Setter Property="Fill" Value="{DynamicResource RowHoverBackground}" />
         <Setter Property="Opacity" Value="1" />
@@ -214,7 +431,7 @@
     </Style>
 
     <!-- =========================================================================
-         COMPACT SEGMENTED PANEL TABS (Slide-In Panels & Sidebars)
+         8. COMPACT SEGMENTED PANEL TABS (Slide-In Panels & Sidebars)
          ========================================================================= -->
     <Style Selector="TabControl.PanelTabs">
         <Setter Property="Padding" Value="0" />
@@ -239,7 +456,7 @@
         <Setter Property="Cursor" Value="Hand" />
     </Style>
 
-    <!-- Hide Avalonia's default green Fluent selection pipe -->
+    <!-- Hide Avalonia's default Fluent selection pipe -->
     <Style Selector="TabControl.PanelTabs TabItem /template/ Border#PART_SelectedPipe">
         <Setter Property="IsVisible" Value="False" />
     </Style>

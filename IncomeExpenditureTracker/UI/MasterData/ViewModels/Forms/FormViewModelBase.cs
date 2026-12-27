@@ -273,6 +273,20 @@ namespace IncomeExpenditureTracker.UI.MasterData
             }
         }
 
+        [RelayCommand]
+        public virtual void ClearField(string? propertyName)
+        {
+            if (string.IsNullOrWhiteSpace(propertyName) || _isDisposed) return;
+
+            var prop = GetType().GetProperty(propertyName);
+            if (prop == null || !prop.CanWrite) return;
+
+            if (prop.PropertyType == typeof(string))
+                prop.SetValue(this, string.Empty);
+            else if (!prop.PropertyType.IsValueType || Nullable.GetUnderlyingType(prop.PropertyType) != null)
+                prop.SetValue(this, null);
+        }
+
         [RelayCommand(CanExecute = nameof(CanCancel))]
         public void Cancel() => _broker.Send(new CloseModalMessage());
 

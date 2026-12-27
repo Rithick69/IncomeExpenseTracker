@@ -12,66 +12,18 @@
              TextElement.Foreground="{DynamicResource TextPrimary}"
              TextElement.FontSize="14">
 
-    <!-- Local Styles for the Docked Left Navigation Rail & Compact Pagination Footer -->
-    <UserControl.Styles>
-        <Style Selector="TextBlock.NavSectionHeader">
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
-            <Setter Property="Margin" Value="10,14,10,6" />
-            <Setter Property="LetterSpacing" Value="0.8" />
-        </Style>
-
-        <Style Selector="Button.NavItem">
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
-            <Setter Property="HorizontalContentAlignment" Value="Left" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="3,0,0,0" />
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="12,9" />
-            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
-            <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Cursor" Value="Hand" />
-        </Style>
-        <Style Selector="Button.NavItem:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#14FFFFFF" />
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
-        </Style>
-        <Style Selector="Button.NavItem.Active">
-            <Setter Property="Background" Value="#1E6366F1" />
-            <Setter Property="BorderBrush" Value="{DynamicResource AccentIndigo}" />
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-
-        <Style Selector="Border.CountBadge">
-            <Setter Property="Background" Value="#18FFFFFF" />
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="10,4" />
-            <Setter Property="VerticalAlignment" Value="Center" />
-        </Style>
-
-        <Style Selector="Button.PageBtn">
-            <Setter Property="Padding" Value="12,6" />
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Background" Value="#14FFFFFF" />
-            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
-        </Style>
-    </UserControl.Styles>
-
     <!-- ===================================================================== -->
     <!-- MAIN TWO-COLUMN WORKSPACE (Col 0: Docked Nav Card, Col 1: Content)    -->
     <!-- ===================================================================== -->
-    <Grid ColumnDefinitions="240, *" Margin="20" ColumnSpacing="20">
+    <Grid ColumnDefinitions="220, *" Margin="16" ColumnSpacing="16">
 
         <!-- ================================================================= -->
-        <!-- LEFT DOCKED SUB-NAVIGATION CARD (Replaces Floating Tab Strip)     -->
+        <!-- LEFT DOCKED SUB-NAVIGATION CARD                                   -->
         <!-- ================================================================= -->
-        <Border Grid.Column="0" Classes="Card" Padding="14">
+        <Border Grid.Column="0" Classes="Card" Padding="12">
             <Grid RowDefinitions="Auto, *">
 
-                <!-- Menu Search Box Anchored Inside the Rail -->
+                <!-- Menu Search Box -->
                 <TextBox Grid.Row="0"
                          Text="{Binding MenuSearchText, Mode=TwoWay}"
                          Watermark="{DynamicResource Locale_DataTaxonomy_SearchMenu}"
@@ -79,7 +31,7 @@
                     <TextBox.InnerRightContent>
                         <Button Command="{Binding ClearMenuSearchCommand}"
                                 IsVisible="{Binding HasMenuSearchText}"
-                                Background="Transparent"
+                                Classes="IconAction"
                                 Padding="6,2">
                             <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                         </Button>
@@ -88,10 +40,10 @@
 
                 <!-- Grouped Navigation Items -->
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Spacing="2">
+                    <StackPanel Spacing="1">
 
                         <!-- GROUP 1: TAXONOMY -->
-                        <TextBlock Text="TAXONOMY" Classes="NavSectionHeader" Margin="10,4,10,6" IsVisible="{Binding IsTaxonomyGroupVisible}" />
+                        <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Nav_GroupTaxonomy}" Classes="NavSectionHeader" Margin="10,4,10,6" IsVisible="{Binding IsTaxonomyGroupVisible}" />
                         <Button Classes="NavItem" Classes.Active="{Binding IsPayeesSelected}"
                                 Content="{DynamicResource Locale_DataTaxonomy_Tab_Payees}"
                                 IsVisible="{Binding IsPayeesTabVisible}"
@@ -110,7 +62,8 @@
                                 Command="{Binding SelectTabCommand}" CommandParameter="{x:Static vm:TaxonomyTab.SubCategories}" />
 
                         <!-- GROUP 2: ACCOUNTS & BANKS -->
-                        <TextBlock Text="ACCOUNTS &amp; BANKS" Classes="NavSectionHeader" IsVisible="{Binding IsAccountsGroupVisible}" />
+                        <Border Classes="NavDivider" IsVisible="{Binding IsAccountsGroupVisible}" />
+                        <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Nav_GroupAccounts}" Classes="NavSectionHeader" IsVisible="{Binding IsAccountsGroupVisible}" />
                         <Button Classes="NavItem" Classes.Active="{Binding IsAccountsSelected}"
                                 Content="{DynamicResource Locale_DataTaxonomy_Tab_Accounts}"
                                 IsVisible="{Binding IsAccountsTabVisible}"
@@ -121,7 +74,8 @@
                                 Command="{Binding SelectTabCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Entities}" />
 
                         <!-- GROUP 3: AUTOMATION -->
-                        <TextBlock Text="AUTOMATION" Classes="NavSectionHeader" IsVisible="{Binding IsAutomationGroupVisible}" />
+                        <Border Classes="NavDivider" IsVisible="{Binding IsAutomationGroupVisible}" />
+                        <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Nav_GroupAutomation}" Classes="NavSectionHeader" IsVisible="{Binding IsAutomationGroupVisible}" />
                         <Button Classes="NavItem" Classes.Active="{Binding IsTagRulesSelected}"
                                 Content="{DynamicResource Locale_DataTaxonomy_Tab_TagRule}"
                                 IsVisible="{Binding IsTagRulesTabVisible}"
@@ -132,7 +86,8 @@
                                 Command="{Binding SelectTabCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Synonyms}" />
 
                         <!-- GROUP 4: SYSTEM -->
-                        <TextBlock Text="SYSTEM" Classes="NavSectionHeader" IsVisible="{Binding IsSystemGroupVisible}" />
+                        <Border Classes="NavDivider" IsVisible="{Binding IsSystemGroupVisible}" />
+                        <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Nav_GroupSystem}" Classes="NavSectionHeader" IsVisible="{Binding IsSystemGroupVisible}" />
                         <Button Classes="NavItem" Classes.Active="{Binding IsImportBatchesSelected}"
                                 Content="{DynamicResource Locale_DataTaxonomy_Tab_ImportLogs}"
                                 IsVisible="{Binding IsImportBatchesTabVisible}"
@@ -148,9 +103,9 @@
         </Border>
 
         <!-- ================================================================= -->
-        <!-- RIGHT CONTENT CARD (Non-Blocking Progress Bar + Active Tab Panel) -->
+        <!-- RIGHT CONTENT CARD                                                -->
         <!-- ================================================================= -->
-        <Border Grid.Column="1" Classes="Card" Padding="24">
+        <Border Grid.Column="1" Classes="Card" Padding="20">
             <Grid RowDefinitions="Auto, *">
 
                 <!-- Subtle Indeterminate Top Progress Bar for Tab/Page Loads -->
@@ -158,173 +113,227 @@
                              IsIndeterminate="True"
                              IsVisible="{Binding IsLoading}"
                              Height="3"
-                             Margin="0,-16,0,12"
+                             Margin="0,-12,0,10"
                              Foreground="{DynamicResource AccentIndigo}" />
 
                 <!-- ========================================================= -->
                 <!-- 1. PAYEES TAB (Tier 2: SQL Paginated)                     -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto" IsVisible="{Binding IsPayeesSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Payees}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Payees}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding PayeesPagination.PageInfo}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreatePayeeCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                        <TextBox Watermark="{DynamicResource Locale_DataTaxonomy_SearchPayees}" Text="{Binding PayeeSearchText, Mode=TwoWay}">
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox Width="300" MinWidth="200" Height="36" Margin="0,0,10,8"
+                                 Watermark="{DynamicResource Locale_DataTaxonomy_SearchPayees}"
+                                 Text="{Binding PayeeSearchText, Mode=TwoWay}">
                             <TextBox.InnerRightContent>
                                 <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Payees}"
                                         IsVisible="{Binding PayeeSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                        Background="Transparent" Padding="6,2">
+                                        Classes="IconAction" Padding="6,2">
                                     <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                                 </Button>
                             </TextBox.InnerRightContent>
                         </TextBox>
-                        <ComboBox Grid.Column="1" Width="200" PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_FilterBy}" ItemsSource="{Binding PayeeFilterOptions}" SelectedItem="{Binding SelectedPayeeFilter}" />
-                    </Grid>
+                        <ComboBox Width="190" Height="36" Margin="0,0,10,8"
+                                  PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_FilterBy}"
+                                  ItemsSource="{Binding PayeeFilterOptions}"
+                                  SelectedItem="{Binding SelectedPayeeFilter}" />
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredPayees}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Name}" Binding="{Binding Name}" Width="*" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="170">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdatePayeeCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.MergePayeeCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipMerge}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Merge}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeletePayeeCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredPayees}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Name}" Binding="{Binding Name}" Width="*" MinWidth="180" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="140">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdatePayeeCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.MergePayeeCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipMerge}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Merge}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeletePayeeCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
 
                     <!-- Tier-2 Pagination Footer -->
                     <Grid Grid.Row="3" ColumnDefinitions="*, Auto, Auto" Margin="0,12,0,0">
                         <TextBlock Text="{Binding PayeesPagination.PageInfo}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,16,0">
-                            <TextBlock Text="Rows:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,14,0">
+                            <TextBlock Text="{DynamicResource Locale_Common_RowsLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
                             <ComboBox Width="76" ItemsSource="{Binding PayeesPagination.PageSizeOptions}" SelectedItem="{Binding PayeesPagination.PageSize}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                            <Button Classes="PageBtn" Content="‹ Prev" IsEnabled="{Binding PayeesPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Payees}" />
-                            <Button Classes="PageBtn" Content="Next ›" IsEnabled="{Binding PayeesPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Payees}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_PrevPage}" IsEnabled="{Binding PayeesPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Payees}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_NextPage}" IsEnabled="{Binding PayeesPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Payees}" />
                         </StackPanel>
                     </Grid>
                 </Grid>
 
                 <!-- ========================================================= -->
-                <!-- 2. TAGS TAB (Tier 1: Lazy In-Memory)                      -->
+                <!-- 2. TAGS TAB (Tier 2: SQL Paginated)                       -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto" IsVisible="{Binding IsTagsSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Tags}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Tags}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding TagsPagination.PageInfo}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateTagCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto, Auto, Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                        <TextBox Grid.Column="0" Watermark="{DynamicResource Locale_DataTaxonomy_SearchTags}" Text="{Binding TagSearchText, Mode=TwoWay}">
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox Width="280" MinWidth="180" Height="36" Margin="0,0,10,8"
+                                 Watermark="{DynamicResource Locale_DataTaxonomy_SearchTags}"
+                                 Text="{Binding TagSearchText, Mode=TwoWay}">
                             <TextBox.InnerRightContent>
                                 <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Tags}"
                                         IsVisible="{Binding TagSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                        Background="Transparent" Padding="6,2">
+                                        Classes="IconAction" Padding="6,2">
                                     <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                                 </Button>
                             </TextBox.InnerRightContent>
                         </TextBox>
-                        <ComboBox Grid.Column="1" Width="180" PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Type}" ItemsSource="{Binding TagFilterOptions}" SelectedItem="{Binding SelectedTagFilter}" />
 
-                        <DropDownButton Grid.Column="2" Width="170" Content="{DynamicResource Locale_DataTaxonomy_Common_Category}">
+                        <ComboBox Width="175" Height="36" Margin="0,0,10,8"
+                                  PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Type}"
+                                  ItemsSource="{Binding TagFilterOptions}"
+                                  SelectedItem="{Binding SelectedTagFilter}" />
+
+                        <DropDownButton Classes="FilterBtn"
+                                        Classes.ActiveFilter="{Binding HasSelectedTagCategories}"
+                                        Margin="0,0,10,8"
+                                        Content="{Binding TagCategoriesButtonText}">
                             <DropDownButton.Flyout>
-                                <Flyout Placement="Bottom">
-                                    <Grid RowDefinitions="Auto, *">
-                                        <Button Grid.Row="0" Content="Clear All" Command="{Binding ClearCategoryFiltersCommand}" Background="Transparent" Foreground="{DynamicResource AccentIndigo}" HorizontalAlignment="Right" Margin="0,0,0,8" Padding="4" />
-                                        <ScrollViewer Grid.Row="1" MaxHeight="300">
-                                            <ItemsControl ItemsSource="{Binding AvailableTagCategories}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,4" />
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </Grid>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <Border MinWidth="220" MaxWidth="280" Padding="4">
+                                        <Grid RowDefinitions="Auto, *">
+                                            <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="2,0,2,8">
+                                                <TextBlock Text="Categories" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Button Grid.Column="1" Content="Clear All"
+                                                        IsVisible="{Binding HasSelectedTagCategories}"
+                                                        Command="{Binding ClearCategoryFiltersCommand}"
+                                                        Classes="IconAction" Padding="6,2">
+                                                    <Button.Content>
+                                                        <TextBlock Text="Clear All" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndigo}" />
+                                                    </Button.Content>
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock Grid.Row="1" Text="No categories available"
+                                                       IsVisible="{Binding !HasAvailableTagCategories}"
+                                                       FontSize="12" FontStyle="Italic"
+                                                       Foreground="{DynamicResource TextSecondary}"
+                                                       HorizontalAlignment="Center" Margin="8,14" />
+                                            <ScrollViewer Grid.Row="1" MaxHeight="280" IsVisible="{Binding HasAvailableTagCategories}">
+                                                <ItemsControl ItemsSource="{Binding AvailableTagCategories}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,3" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </Grid>
+                                    </Border>
                                 </Flyout>
                             </DropDownButton.Flyout>
                         </DropDownButton>
 
-                        <DropDownButton Grid.Column="3" Width="170" Content="{DynamicResource Locale_DataTaxonomy_Common_SubCategory}">
+                        <DropDownButton Classes="FilterBtn"
+                                        Classes.ActiveFilter="{Binding HasSelectedTagSubCategories}"
+                                        Margin="0,0,0,8"
+                                        Content="{Binding TagSubCategoriesButtonText}">
                             <DropDownButton.Flyout>
-                                <Flyout Placement="Bottom">
-                                    <Grid RowDefinitions="Auto, *">
-                                        <Button Grid.Row="0" Content="Clear All" Command="{Binding ClearSubCategoryFiltersCommand}" Background="Transparent" Foreground="{DynamicResource AccentIndigo}" HorizontalAlignment="Right" Margin="0,0,0,8" Padding="4" />
-                                        <ScrollViewer Grid.Row="1" MaxHeight="300">
-                                            <ItemsControl ItemsSource="{Binding AvailableTagSubCategories}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,4" />
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </Grid>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <Border MinWidth="220" MaxWidth="280" Padding="4">
+                                        <Grid RowDefinitions="Auto, *">
+                                            <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="2,0,2,8">
+                                                <TextBlock Text="Sub-Categories" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Button Grid.Column="1"
+                                                        IsVisible="{Binding HasSelectedTagSubCategories}"
+                                                        Command="{Binding ClearSubCategoryFiltersCommand}"
+                                                        Classes="IconAction" Padding="6,2">
+                                                    <TextBlock Text="Clear All" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndigo}" />
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock Grid.Row="1" Text="No sub-categories available"
+                                                       IsVisible="{Binding !HasAvailableTagSubCategories}"
+                                                       FontSize="12" FontStyle="Italic"
+                                                       Foreground="{DynamicResource TextSecondary}"
+                                                       HorizontalAlignment="Center" Margin="8,14" />
+                                            <ScrollViewer Grid.Row="1" MaxHeight="280" IsVisible="{Binding HasAvailableTagSubCategories}">
+                                                <ItemsControl ItemsSource="{Binding AvailableTagSubCategories}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,3" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </Grid>
+                                    </Border>
                                 </Flyout>
                             </DropDownButton.Flyout>
                         </DropDownButton>
-                    </Grid>
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredTags}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding TagId}" Width="80" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagName}" Binding="{Binding TagName}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentSubCategory}" Binding="{Binding SubCategoryName}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentCategory}" Binding="{Binding CategoryName}" Width="*" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="120">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateTagCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteTagCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredTags}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding TagId}" Width="80" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagName}" Binding="{Binding TagName}" Width="*" MinWidth="140" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentSubCategory}" Binding="{Binding SubCategoryName, TargetNullValue='—'}" Width="*" MinWidth="130" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentCategory}" Binding="{Binding CategoryName, TargetNullValue='—'}" Width="*" MinWidth="130" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="110">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateTagCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteTagCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+
                     <!-- Tier-2 Pagination Footer -->
                     <Grid Grid.Row="3" ColumnDefinitions="*, Auto, Auto" Margin="0,12,0,0">
                         <TextBlock Text="{Binding TagsPagination.PageInfo}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,16,0">
-                            <TextBlock Text="Rows:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,14,0">
+                            <TextBlock Text="{DynamicResource Locale_Common_RowsLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
                             <ComboBox Width="76" ItemsSource="{Binding TagsPagination.PageSizeOptions}" SelectedItem="{Binding TagsPagination.PageSize}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                            <Button Classes="PageBtn" Content="‹ Prev" IsEnabled="{Binding TagsPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Tags}" />
-                            <Button Classes="PageBtn" Content="Next ›" IsEnabled="{Binding TagsPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Tags}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_PrevPage}" IsEnabled="{Binding TagsPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Tags}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_NextPage}" IsEnabled="{Binding TagsPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Tags}" />
                         </StackPanel>
                     </Grid>
                 </Grid>
@@ -333,300 +342,367 @@
                 <!-- 3. CATEGORIES TAB (Tier 1: Lazy In-Memory)                -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *" IsVisible="{Binding IsCategoriesSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Categories}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Categories}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding CategoriesCountText}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateCategoryCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <TextBox Grid.Row="1" Watermark="{DynamicResource Locale_DataTaxonomy_SearchCategories}" Text="{Binding CategorySearchText, Mode=TwoWay}" Margin="0,0,0,14">
+                    <TextBox Grid.Row="1" MaxWidth="420" HorizontalAlignment="Left" Width="320" Height="36"
+                             Watermark="{DynamicResource Locale_DataTaxonomy_SearchCategories}"
+                             Text="{Binding CategorySearchText, Mode=TwoWay}" Margin="0,0,0,14">
                         <TextBox.InnerRightContent>
                             <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Categories}"
                                     IsVisible="{Binding CategorySearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                    Background="Transparent" Padding="6,2">
+                                    Classes="IconAction" Padding="6,2">
                                 <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Button>
                         </TextBox.InnerRightContent>
                     </TextBox>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredCategories}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_CategoryName}" Binding="{Binding Name}" Width="*" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="120">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateCategoryCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteCategoryCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredCategories}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_CategoryName}" Binding="{Binding Name}" Width="*" MinWidth="180" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="110">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateCategoryCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteCategoryCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
                 </Grid>
 
                 <!-- ========================================================= -->
                 <!-- 4. SUBCATEGORIES TAB (Tier 1: Lazy In-Memory)             -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *" IsVisible="{Binding IsSubCategoriesSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_SubCategories}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_SubCategories}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding SubCategoriesCountText}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateSubCategoryCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                        <TextBox Grid.Column="0" Watermark="{DynamicResource Locale_DataTaxonomy_SearchSubCategories}" Text="{Binding SubCategorySearchText, Mode=TwoWay}">
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox Width="300" MinWidth="180" Height="36" Margin="0,0,10,8"
+                                 Watermark="{DynamicResource Locale_DataTaxonomy_SearchSubCategories}"
+                                 Text="{Binding SubCategorySearchText, Mode=TwoWay}">
                             <TextBox.InnerRightContent>
                                 <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.SubCategories}"
                                         IsVisible="{Binding SubCategorySearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                        Background="Transparent" Padding="6,2">
+                                        Classes="IconAction" Padding="6,2">
                                     <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                                 </Button>
                             </TextBox.InnerRightContent>
                         </TextBox>
-                        <DropDownButton Grid.Column="1" Width="190" Content="{DynamicResource Locale_DataTaxonomy_Common_Category}">
+
+                        <DropDownButton Classes="FilterBtn"
+                                        Classes.ActiveFilter="{Binding HasSelectedSubCatgCategories}"
+                                        Margin="0,0,0,8"
+                                        Content="{Binding SubCatgCategoriesButtonText}">
                             <DropDownButton.Flyout>
-                                <Flyout Placement="Bottom">
-                                    <Grid RowDefinitions="Auto, *">
-                                        <Button Grid.Row="0" Content="Clear All" Command="{Binding ClearSubCatgFiltersCommand}" Background="Transparent" Foreground="{DynamicResource AccentIndigo}" HorizontalAlignment="Right" Margin="0,0,0,8" Padding="4" />
-                                        <ScrollViewer Grid.Row="1" MaxHeight="300">
-                                            <ItemsControl ItemsSource="{Binding AvailableSubCatgCategory}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,4" />
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </Grid>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <Border MinWidth="220" MaxWidth="280" Padding="4">
+                                        <Grid RowDefinitions="Auto, *">
+                                            <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="2,0,2,8">
+                                                <TextBlock Text="Categories" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Button Grid.Column="1"
+                                                        IsVisible="{Binding HasSelectedSubCatgCategories}"
+                                                        Command="{Binding ClearSubCatgFiltersCommand}"
+                                                        Classes="IconAction" Padding="6,2">
+                                                    <TextBlock Text="Clear All" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndigo}" />
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock Grid.Row="1" Text="No categories available"
+                                                       IsVisible="{Binding !HasAvailableSubCatgCategories}"
+                                                       FontSize="12" FontStyle="Italic"
+                                                       Foreground="{DynamicResource TextSecondary}"
+                                                       HorizontalAlignment="Center" Margin="8,14" />
+                                            <ScrollViewer Grid.Row="1" MaxHeight="280" IsVisible="{Binding HasAvailableSubCatgCategories}">
+                                                <ItemsControl ItemsSource="{Binding AvailableSubCatgCategory}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,3" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </Grid>
+                                    </Border>
                                 </Flyout>
                             </DropDownButton.Flyout>
                         </DropDownButton>
-                    </Grid>
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredSubCategories}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding SubCategoryId}" Width="80" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SubCategoryName}" Binding="{Binding SubCategoryName}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentCategory}" Binding="{Binding CategoryName}" Width="*" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="120">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateSubCategoryCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteSubCategoryCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredSubCategories}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding SubCategoryId}" Width="80" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SubCategoryName}" Binding="{Binding SubCategoryName}" Width="*" MinWidth="150" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentCategory}" Binding="{Binding CategoryName, TargetNullValue='—'}" Width="*" MinWidth="150" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="110">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateSubCategoryCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteSubCategoryCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
                 </Grid>
 
                 <!-- ========================================================= -->
                 <!-- 5. ACCOUNTS TAB (Tier 1: Masked AccountDisplayDto)        -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *" IsVisible="{Binding IsAccountsSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Accounts}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Accounts}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding AccountsCountText}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateAccountCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto, Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                        <TextBox Grid.Column="0" Watermark="{DynamicResource Locale_DataTaxonomy_SearchAccounts}" Text="{Binding AccountSearchText, Mode=TwoWay}">
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox Width="280" MinWidth="180" Height="36" Margin="0,0,10,8"
+                                 Watermark="{DynamicResource Locale_DataTaxonomy_SearchAccounts}"
+                                 Text="{Binding AccountSearchText, Mode=TwoWay}">
                             <TextBox.InnerRightContent>
                                 <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Accounts}"
                                         IsVisible="{Binding AccountSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                        Background="Transparent" Padding="6,2">
+                                        Classes="IconAction" Padding="6,2">
                                     <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                                 </Button>
                             </TextBox.InnerRightContent>
                         </TextBox>
-                        <ComboBox Grid.Column="1" Width="210" PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Type}" ItemsSource="{Binding AccountFilterOptions}" SelectedItem="{Binding SelectedAccountFilter}" />
-                        <ComboBox Grid.Column="2" Width="180" PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Institute}" ItemsSource="{Binding AvailableAccountEntities}" SelectedItem="{Binding SelectedAccountEntityFilter}" />
-                    </Grid>
+                        <ComboBox Width="210" Height="36" Margin="0,0,10,8"
+                                  PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Type}"
+                                  ItemsSource="{Binding AccountFilterOptions}"
+                                  SelectedItem="{Binding SelectedAccountFilter}" />
+                        <ComboBox Width="180" Height="36" Margin="0,0,0,8"
+                                  PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Institute}"
+                                  ItemsSource="{Binding AvailableAccountEntities}"
+                                  SelectedItem="{Binding SelectedAccountEntityFilter}" />
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredAccounts}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentInstitute}" Binding="{Binding InstitutionName}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_AccountNum}" Binding="{Binding MaskedNumber}" Width="140" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_AccType}" Binding="{Binding AccountType}" Width="140" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Currency}" Binding="{Binding Currency}" Width="90" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_CreditLimit}" Binding="{Binding CreditLimit}" Width="120" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="120">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateAccountCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteAccountCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredAccounts}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ParentInstitute}" Binding="{Binding InstitutionName}" Width="*" MinWidth="160" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_AccountNum}" Binding="{Binding MaskedNumber}" Width="140" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_AccType}" Binding="{Binding AccountType, TargetNullValue='—'}" Width="140" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Currency}" Binding="{Binding Currency}" Width="90" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_CreditLimit}" Binding="{Binding CreditLimit, TargetNullValue='—'}" Width="120" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="110">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateAccountCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteAccountCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
                 </Grid>
 
                 <!-- ========================================================= -->
                 <!-- 6. ENTITIES (Institutions) TAB (Tier 1: Lazy In-Memory)   -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *" IsVisible="{Binding IsEntitiesSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Institutes}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Institutes}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding EntitiesCountText}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateEntityCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <TextBox Grid.Row="1" Watermark="{DynamicResource Locale_DataTaxonomy_SearchInstitutes}" Text="{Binding EntitySearchText, Mode=TwoWay}" Margin="0,0,0,14">
+                    <TextBox Grid.Row="1" MaxWidth="420" HorizontalAlignment="Left" Width="320" Height="36"
+                             Watermark="{DynamicResource Locale_DataTaxonomy_SearchInstitutes}"
+                             Text="{Binding EntitySearchText, Mode=TwoWay}" Margin="0,0,0,14">
                         <TextBox.InnerRightContent>
                             <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Entities}"
                                     IsVisible="{Binding EntitySearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                    Background="Transparent" Padding="6,2">
+                                    Classes="IconAction" Padding="6,2">
                                 <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Button>
                         </TextBox.InnerRightContent>
                     </TextBox>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredEntities}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_InstituteName}" Binding="{Binding Name}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_InstituteCountry}" Binding="{Binding Country}" Width="160" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="170">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateEntityCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.MergeEntityCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipMerge}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Merge}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteEntityCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredEntities}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_InstituteName}" Binding="{Binding Name}" Width="*" MinWidth="180" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_InstituteCountry}" Binding="{Binding Country, TargetNullValue='—'}" Width="160" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="140">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateEntityCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.MergeEntityCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipMerge}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Merge}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteEntityCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
                 </Grid>
 
                 <!-- ========================================================= -->
                 <!-- 7. TAG RULES TAB (Tier 2: SQL Paginated)                  -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto" IsVisible="{Binding IsTagRulesSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_TagRule}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_TagRule}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding TagRulesPagination.PageInfo}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateTagRuleCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto, Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                        <TextBox Grid.Column="0" Watermark="{DynamicResource Locale_DataTaxonomy_SearchTagRule}" Text="{Binding TagRuleSearchText, Mode=TwoWay}">
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox Width="280" MinWidth="180" Height="36" Margin="0,0,10,8"
+                                 Watermark="{DynamicResource Locale_DataTaxonomy_SearchTagRule}"
+                                 Text="{Binding TagRuleSearchText, Mode=TwoWay}">
                             <TextBox.InnerRightContent>
                                 <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.TagRules}"
                                         IsVisible="{Binding TagRuleSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                        Background="Transparent" Padding="6,2">
+                                        Classes="IconAction" Padding="6,2">
                                     <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                                 </Button>
                             </TextBox.InnerRightContent>
                         </TextBox>
-                        <ComboBox Grid.Column="1" Width="180" PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Priority}" ItemsSource="{Binding TagRuleFilterOptions}" SelectedItem="{Binding SelectedTagRuleFilter}" />
-                        <DropDownButton Grid.Column="2" Width="170" Content="{DynamicResource Locale_DataTaxonomy_Common_TargetTag}">
+                        <ComboBox Width="180" Height="36" Margin="0,0,10,8"
+                                  PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_Priority}"
+                                  ItemsSource="{Binding TagRuleFilterOptions}"
+                                  SelectedItem="{Binding SelectedTagRuleFilter}" />
+
+                        <DropDownButton Classes="FilterBtn"
+                                        Classes.ActiveFilter="{Binding HasSelectedTagRuleTags}"
+                                        Margin="0,0,0,8"
+                                        Content="{Binding TagRuleTagsButtonText}">
                             <DropDownButton.Flyout>
-                                <Flyout Placement="Bottom">
-                                    <Grid RowDefinitions="Auto, *">
-                                        <Button Grid.Row="0" Content="Clear All" Command="{Binding ClearTagFiltersCommand}" Background="Transparent" Foreground="{DynamicResource AccentIndigo}" HorizontalAlignment="Right" Margin="0,0,0,8" Padding="4" />
-                                        <ScrollViewer Grid.Row="1" MaxHeight="300">
-                                            <ItemsControl ItemsSource="{Binding AvailableTagRuleTags}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,4" />
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </Grid>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <Border MinWidth="220" MaxWidth="280" Padding="4">
+                                        <Grid RowDefinitions="Auto, *">
+                                            <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="2,0,2,8">
+                                                <TextBlock Text="Target Tags" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Button Grid.Column="1"
+                                                        IsVisible="{Binding HasSelectedTagRuleTags}"
+                                                        Command="{Binding ClearTagFiltersCommand}"
+                                                        Classes="IconAction" Padding="6,2">
+                                                    <TextBlock Text="Clear All" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndigo}" />
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock Grid.Row="1" Text="No tags available"
+                                                       IsVisible="{Binding !HasAvailableTagRuleTags}"
+                                                       FontSize="12" FontStyle="Italic"
+                                                       Foreground="{DynamicResource TextSecondary}"
+                                                       HorizontalAlignment="Center" Margin="8,14" />
+                                            <ScrollViewer Grid.Row="1" MaxHeight="280" IsVisible="{Binding HasAvailableTagRuleTags}">
+                                                <ItemsControl ItemsSource="{Binding AvailableTagRuleTags}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,3" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </Grid>
+                                    </Border>
                                 </Flyout>
                             </DropDownButton.Flyout>
                         </DropDownButton>
-                    </Grid>
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredTagRules}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagRule_Keyword}" Binding="{Binding Keyword}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagRule_Tag}" Binding="{Binding TagName}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagRule_Priority}" Binding="{Binding Priority}" Width="100" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="120">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateTagRuleCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteTagRuleCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredTagRules}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagRule_Keyword}" Binding="{Binding Keyword}" Width="*" MinWidth="160" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagRule_Tag}" Binding="{Binding TagName}" Width="*" MinWidth="140" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_TagRule_Priority}" Binding="{Binding Priority}" Width="100" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="110">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateTagRuleCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteTagRuleCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
 
                     <!-- Tier-2 Pagination Footer -->
                     <Grid Grid.Row="3" ColumnDefinitions="*, Auto, Auto" Margin="0,12,0,0">
                         <TextBlock Text="{Binding TagRulesPagination.PageInfo}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,16,0">
-                            <TextBlock Text="Rows:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,14,0">
+                            <TextBlock Text="{DynamicResource Locale_Common_RowsLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
                             <ComboBox Width="76" ItemsSource="{Binding TagRulesPagination.PageSizeOptions}" SelectedItem="{Binding TagRulesPagination.PageSize}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                            <Button Classes="PageBtn" Content="‹ Prev" IsEnabled="{Binding TagRulesPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.TagRules}" />
-                            <Button Classes="PageBtn" Content="Next ›" IsEnabled="{Binding TagRulesPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.TagRules}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_PrevPage}" IsEnabled="{Binding TagRulesPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.TagRules}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_NextPage}" IsEnabled="{Binding TagRulesPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.TagRules}" />
                         </StackPanel>
                     </Grid>
                 </Grid>
@@ -635,80 +711,106 @@
                 <!-- 8. SYNONYMS TAB (Tier 2: SQL Paginated)                   -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto" IsVisible="{Binding IsSynonymsSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Synonyms}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_Synonyms}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding SynonymsPagination.PageInfo}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
-                            <Button Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" Command="{Binding RefreshActiveTabCommand}" />
                             <Button Classes="Primary" Content="{DynamicResource Locale_DataTaxonomy_Common_Create}" Command="{Binding OpenCreateSynonymCommand}" />
                         </StackPanel>
                     </Grid>
 
-                    <Grid Grid.Row="1" ColumnDefinitions="*, Auto, Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                        <TextBox Grid.Column="0" Watermark="{DynamicResource Locale_DataTaxonomy_SearchSynonyms}" Text="{Binding SynonymSearchText, Mode=TwoWay}">
+                    <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox Width="280" MinWidth="180" Height="36" Margin="0,0,10,8"
+                                 Watermark="{DynamicResource Locale_DataTaxonomy_SearchSynonyms}"
+                                 Text="{Binding SynonymSearchText, Mode=TwoWay}">
                             <TextBox.InnerRightContent>
                                 <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Synonyms}"
                                         IsVisible="{Binding SynonymSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                        Background="Transparent" Padding="6,2">
+                                        Classes="IconAction" Padding="6,2">
                                     <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                                 </Button>
                             </TextBox.InnerRightContent>
                         </TextBox>
-                        <ComboBox Grid.Column="1" Width="170" PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_CategoryType}" ItemsSource="{Binding AvailableSynonymCategory}" SelectedItem="{Binding SelectedSynonymCategoryFilter}" />
-                        <DropDownButton Grid.Column="2" Width="170" Content="{DynamicResource Locale_DataTaxonomy_Common_FieldType}">
+                        <ComboBox Width="175" Height="36" Margin="0,0,10,8"
+                                  PlaceholderText="{DynamicResource Locale_DataTaxonomy_Common_CategoryType}"
+                                  ItemsSource="{Binding AvailableSynonymCategory}"
+                                  SelectedItem="{Binding SelectedSynonymCategoryFilter}" />
+
+                        <DropDownButton Classes="FilterBtn"
+                                        Classes.ActiveFilter="{Binding HasSelectedSynonymFields}"
+                                        Margin="0,0,0,8"
+                                        Content="{Binding SynonymFieldsButtonText}">
                             <DropDownButton.Flyout>
-                                <Flyout Placement="Bottom">
-                                    <Grid RowDefinitions="Auto, *">
-                                        <Button Grid.Row="0" Content="Clear All" Command="{Binding ClearFieldTypeFiltersCommand}" Background="Transparent" Foreground="{DynamicResource AccentIndigo}" HorizontalAlignment="Right" Margin="0,0,0,8" Padding="4" />
-                                        <ScrollViewer Grid.Row="1" MaxHeight="300">
-                                            <ItemsControl ItemsSource="{Binding AvailableSynonymField}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,4" />
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </Grid>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <Border MinWidth="230" MaxWidth="290" Padding="4">
+                                        <Grid RowDefinitions="Auto, *">
+                                            <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="2,0,2,8">
+                                                <TextBlock Text="Field Types" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                                <Button Grid.Column="1"
+                                                        IsVisible="{Binding HasSelectedSynonymFields}"
+                                                        Command="{Binding ClearFieldTypeFiltersCommand}"
+                                                        Classes="IconAction" Padding="6,2">
+                                                    <TextBlock Text="Clear All" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentIndigo}" />
+                                                </Button>
+                                            </Grid>
+                                            <TextBlock Grid.Row="1" Text="No field types available"
+                                                       IsVisible="{Binding !HasAvailableSynonymFields}"
+                                                       FontSize="12" FontStyle="Italic"
+                                                       Foreground="{DynamicResource TextSecondary}"
+                                                       HorizontalAlignment="Center" Margin="8,14" />
+                                            <ScrollViewer Grid.Row="1" MaxHeight="280" IsVisible="{Binding HasAvailableSynonymFields}">
+                                                <ItemsControl ItemsSource="{Binding AvailableSynonymField}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Name}" Margin="2,3" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </Grid>
+                                    </Border>
                                 </Flyout>
                             </DropDownButton.Flyout>
                         </DropDownButton>
-                    </Grid>
+                    </WrapPanel>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredSynonyms}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SynonymName}" Binding="{Binding SynonymName}" Width="*" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SynonymsField}" Binding="{Binding FieldType}" Width="200" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SynonymsCatgType}" Binding="{Binding CategoryName}" Width="150" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="120">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateSynonymCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                        <Button Command="{Binding #RootControl.DataContext.DeleteSynonymCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredSynonyms}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SynonymName}" Binding="{Binding SynonymName}" Width="*" MinWidth="180" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SynonymsField}" Binding="{Binding FieldType}" Width="200" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_SynonymsCatgType}" Binding="{Binding CategoryName}" Width="140" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="110">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateSynonymCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.DeleteSynonymCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipDelete}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextSecondary}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
 
                     <!-- Tier-2 Pagination Footer -->
                     <Grid Grid.Row="3" ColumnDefinitions="*, Auto, Auto" Margin="0,12,0,0">
                         <TextBlock Text="{Binding SynonymsPagination.PageInfo}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,16,0">
-                            <TextBlock Text="Rows:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,14,0">
+                            <TextBlock Text="{DynamicResource Locale_Common_RowsLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
                             <ComboBox Width="76" ItemsSource="{Binding SynonymsPagination.PageSizeOptions}" SelectedItem="{Binding SynonymsPagination.PageSize}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                            <Button Classes="PageBtn" Content="‹ Prev" IsEnabled="{Binding SynonymsPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Synonyms}" />
-                            <Button Classes="PageBtn" Content="Next ›" IsEnabled="{Binding SynonymsPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Synonyms}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_PrevPage}" IsEnabled="{Binding SynonymsPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Synonyms}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_NextPage}" IsEnabled="{Binding SynonymsPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.Synonyms}" />
                         </StackPanel>
                     </Grid>
                 </Grid>
@@ -717,53 +819,57 @@
                 <!-- 9. IMPORT BATCHES (Audit Logs) TAB (Tier 2: SQL Paginated)-->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto" IsVisible="{Binding IsImportBatchesSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_ImportLogs}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_ImportLogs}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding ImportBatchesPagination.PageInfo}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <Button Grid.Column="1" Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <Button Grid.Column="1" Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" VerticalAlignment="Center" Command="{Binding RefreshActiveTabCommand}" />
                     </Grid>
 
-                    <TextBox Grid.Row="1" Watermark="{DynamicResource Locale_DataTaxonomy_SearchImportLogs}" Text="{Binding ImportBatchSearchText, Mode=TwoWay}" Margin="0,0,0,14">
+                    <TextBox Grid.Row="1" MaxWidth="420" HorizontalAlignment="Left" Width="320" Height="36"
+                             Watermark="{DynamicResource Locale_DataTaxonomy_SearchImportLogs}"
+                             Text="{Binding ImportBatchSearchText, Mode=TwoWay}" Margin="0,0,0,14">
                         <TextBox.InnerRightContent>
                             <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.ImportBatches}"
                                     IsVisible="{Binding ImportBatchSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                    Background="Transparent" Padding="6,2">
+                                    Classes="IconAction" Padding="6,2">
                                 <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Button>
                         </TextBox.InnerRightContent>
                     </TextBox>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredImportBatches}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ImportLogDate}" Binding="{Binding ImportDate, StringFormat='{}{0:dd-MMM-yyyy HH:mm}'}" Width="180" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ImportLogFileName}" Binding="{Binding FileName}" Width="*" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="100">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.RevertBatchCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="Revert entire import batch">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextDanger}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredImportBatches}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Id}" Binding="{Binding Id}" Width="80" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ImportLogDate}" Binding="{Binding ImportDate, StringFormat='{}{0:dd-MMM-yyyy HH:mm}'}" Width="180" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_ImportLogFileName}" Binding="{Binding FileName}" Width="*" MinWidth="200" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="90">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.RevertBatchCommand}" CommandParameter="{Binding}" ToolTip.Tip="Revert entire import batch">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Delete}" Foreground="{DynamicResource TextDanger}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
 
                     <!-- Tier-2 Pagination Footer -->
                     <Grid Grid.Row="3" ColumnDefinitions="*, Auto, Auto" Margin="0,12,0,0">
                         <TextBlock Text="{Binding ImportBatchesPagination.PageInfo}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,16,0">
-                            <TextBlock Text="Rows:" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="0,0,14,0">
+                            <TextBlock Text="{DynamicResource Locale_Common_RowsLabel}" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" FontSize="13" />
                             <ComboBox Width="76" ItemsSource="{Binding ImportBatchesPagination.PageSizeOptions}" SelectedItem="{Binding ImportBatchesPagination.PageSize}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                            <Button Classes="PageBtn" Content="‹ Prev" IsEnabled="{Binding ImportBatchesPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.ImportBatches}" />
-                            <Button Classes="PageBtn" Content="Next ›" IsEnabled="{Binding ImportBatchesPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.ImportBatches}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_PrevPage}" IsEnabled="{Binding ImportBatchesPagination.CanGoPrevious}" Command="{Binding PreviousPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.ImportBatches}" />
+                            <Button Classes="PageBtn" Content="{DynamicResource Locale_Common_NextPage}" IsEnabled="{Binding ImportBatchesPagination.CanGoNext}" Command="{Binding NextPageCommand}" CommandParameter="{x:Static vm:TaxonomyTab.ImportBatches}" />
                         </StackPanel>
                     </Grid>
                 </Grid>
@@ -772,41 +878,45 @@
                 <!-- 10. USER SETTINGS TAB (Tier 1: Lazy In-Memory)            -->
                 <!-- ========================================================= -->
                 <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *" IsVisible="{Binding IsUserSettingsSelected}">
-                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" Margin="0,0,0,18">
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_UserPrefer}" Classes="DisplayNumber" />
-                            <Border Classes="CountBadge">
+                    <Grid Grid.Row="0" ColumnDefinitions="*, Auto" ColumnSpacing="12" Margin="0,0,0,16">
+                        <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="{DynamicResource Locale_DataTaxonomy_Title_UserPrefer}" Classes="DisplayNumber" Margin="0,0,12,4" />
+                            <Border Classes="CountBadge" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding UserSettingsCountText}" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Border>
-                        </StackPanel>
-                        <Button Grid.Column="1" Classes="PageBtn" Content="↻" ToolTip.Tip="Refresh" Command="{Binding RefreshActiveTabCommand}" />
+                        </WrapPanel>
+                        <Button Grid.Column="1" Classes="PageBtn" Content="{DynamicResource Locale_Common_Refresh}" ToolTip.Tip="{DynamicResource Locale_Common_Refresh}" VerticalAlignment="Center" Command="{Binding RefreshActiveTabCommand}" />
                     </Grid>
 
-                    <TextBox Grid.Row="1" Watermark="{DynamicResource Locale_DataTaxonomy_SearchUserPrefer}" Text="{Binding UserSettingSearchText, Mode=TwoWay}" Margin="0,0,0,14">
+                    <TextBox Grid.Row="1" MaxWidth="420" HorizontalAlignment="Left" Width="320" Height="36"
+                             Watermark="{DynamicResource Locale_DataTaxonomy_SearchUserPrefer}"
+                             Text="{Binding UserSettingSearchText, Mode=TwoWay}" Margin="0,0,0,14">
                         <TextBox.InnerRightContent>
                             <Button Command="{Binding ClearTabSearchCommand}" CommandParameter="{x:Static vm:TaxonomyTab.UserSettings}"
                                     IsVisible="{Binding UserSettingSearchText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                    Background="Transparent" Padding="6,2">
+                                    Classes="IconAction" Padding="6,2">
                                 <TextBlock Text="✕" FontSize="12" Foreground="{DynamicResource TextSecondary}" />
                             </Button>
                         </TextBox.InnerRightContent>
                     </TextBox>
 
-                    <DataGrid Grid.Row="2" ItemsSource="{Binding FilteredUserSettings}" AutoGenerateColumns="False" IsReadOnly="True">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_UserPreferKey}" Binding="{Binding SettingKey}" Width="260" />
-                            <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_UserPreferValue}" Binding="{Binding SettingValue}" Width="*" />
-                            <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="100">
-                                <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" Spacing="14" Margin="8,0">
-                                        <Button Command="{Binding #RootControl.DataContext.UpdateUserSettingCommand}" CommandParameter="{Binding}" Background="Transparent" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
-                                            <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
-                                        </Button>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </DataGridTemplateColumn>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <Border Grid.Row="2" Classes="TableContainer">
+                        <DataGrid Classes="TaxonomyGrid" ItemsSource="{Binding FilteredUserSettings}" AutoGenerateColumns="False" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_UserPreferKey}" Binding="{Binding SettingKey}" Width="260" />
+                                <DataGridTextColumn Header="{DynamicResource Locale_DataTaxonomy_UserPreferValue}" Binding="{Binding SettingValue}" Width="*" MinWidth="180" />
+                                <DataGridTemplateColumn Header="{DynamicResource Locale_DataTaxonomy_Grid_Actions}" Width="90">
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0" VerticalAlignment="Center">
+                                            <Button Classes="IconAction" Command="{Binding #RootControl.DataContext.UpdateUserSettingCommand}" CommandParameter="{Binding}" ToolTip.Tip="{DynamicResource Locale_Common_ToolTipUpdate}">
+                                                <TextBlock Text="{DynamicResource Locale_Common_Update}" Foreground="{DynamicResource AccentIndigo}" />
+                                            </Button>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
                 </Grid>
 
             </Grid>

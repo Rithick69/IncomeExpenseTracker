@@ -21,4 +21,21 @@
     <SolidColorBrush x:Key="RowHoverBackground" Color="#0D4F46E5" />
     <SolidColorBrush x:Key="RowSelectionBackground" Color="#1A4F46E5" />
     <SolidColorBrush x:Key="RowSelectionHoverBackground" Color="#264F46E5" />
+
+    <!-- Surfaces & Interactive States -->
+    <SolidColorBrush x:Key="SurfaceSubtle" Color="#06000000" />
+    <SolidColorBrush x:Key="SurfaceHover" Color="#0D000000" />
+    <SolidColorBrush x:Key="SurfaceElevated" Color="#0A000000" />
+    <SolidColorBrush x:Key="BorderDivider" Color="#14000000" />
+    <SolidColorBrush x:Key="BorderCard" Color="#1F000000" />
+
+    <!-- Accent Tints (Indigo #4F46E5) -->
+    <SolidColorBrush x:Key="AccentIndigoSubtle" Color="#144F46E5" />
+    <!-- <SolidColorBrush x:Key="AccentIndigoHover" Color="#224F46E5" /> -->
+    <SolidColorBrush x:Key="AccentIndigoBorder" Color="#384F46E5" />
+
+    <!-- Table Surfaces -->
+    <SolidColorBrush x:Key="TableHeaderBackground" Color="#08000000" />
+    <SolidColorBrush x:Key="TableRowAlt" Color="#04000000" />
+    <SolidColorBrush x:Key="TableRowHover" Color="#124F46E5" />
 </ResourceDictionary>

@@ -203,6 +203,65 @@ namespace IncomeExpenditureTracker.UI.MasterData
         // 4. FILTER & SEARCH STATE (Debounced)
         // =========================================================================
 
+
+        // --- MULTI-SELECT FILTER UI STATE (Badges, Clear-All Visibility, Empty States) ---
+        public bool HasAvailableTagCategories => AvailableTagCategories.Count > 0;
+        public bool HasSelectedTagCategories => AvailableTagCategories.Any(f => f.IsSelected);
+        public string TagCategoriesButtonText => FormatFilterLabel("Category", AvailableTagCategories);
+
+        public bool HasAvailableTagSubCategories => AvailableTagSubCategories.Count > 0;
+        public bool HasSelectedTagSubCategories => AvailableTagSubCategories.Any(f => f.IsSelected);
+        public string TagSubCategoriesButtonText => FormatFilterLabel("Sub-Category", AvailableTagSubCategories);
+
+        public bool HasAvailableSubCatgCategories => AvailableSubCatgCategory.Count > 0;
+        public bool HasSelectedSubCatgCategories => AvailableSubCatgCategory.Any(f => f.IsSelected);
+        public string SubCatgCategoriesButtonText => FormatFilterLabel("Category", AvailableSubCatgCategory);
+
+        public bool HasAvailableTagRuleTags => AvailableTagRuleTags.Count > 0;
+        public bool HasSelectedTagRuleTags => AvailableTagRuleTags.Any(f => f.IsSelected);
+        public string TagRuleTagsButtonText => FormatFilterLabel("Target Tag", AvailableTagRuleTags);
+
+        public bool HasAvailableSynonymFields => AvailableSynonymField.Count > 0;
+        public bool HasSelectedSynonymFields => AvailableSynonymField.Any(f => f.IsSelected);
+        public string SynonymFieldsButtonText => FormatFilterLabel("Field Type", AvailableSynonymField);
+
+        private static string FormatFilterLabel(string baseLabel, IEnumerable<SelectableFilter> items)
+        {
+            int count = items.Count(f => f.IsSelected);
+            return count > 0 ? $"{baseLabel} ({count})" : baseLabel;
+        }
+
+        private void NotifyTagFilterStateChanged()
+        {
+            OnPropertyChanged(nameof(HasAvailableTagCategories));
+            OnPropertyChanged(nameof(HasSelectedTagCategories));
+            OnPropertyChanged(nameof(TagCategoriesButtonText));
+            OnPropertyChanged(nameof(HasAvailableTagSubCategories));
+            OnPropertyChanged(nameof(HasSelectedTagSubCategories));
+            OnPropertyChanged(nameof(TagSubCategoriesButtonText));
+        }
+
+        private void NotifySubCatgFilterStateChanged()
+        {
+            OnPropertyChanged(nameof(HasAvailableSubCatgCategories));
+            OnPropertyChanged(nameof(HasSelectedSubCatgCategories));
+            OnPropertyChanged(nameof(SubCatgCategoriesButtonText));
+        }
+
+        private void NotifyTagRuleFilterStateChanged()
+        {
+            OnPropertyChanged(nameof(HasAvailableTagRuleTags));
+            OnPropertyChanged(nameof(HasSelectedTagRuleTags));
+            OnPropertyChanged(nameof(TagRuleTagsButtonText));
+        }
+
+        private void NotifySynonymFilterStateChanged()
+        {
+            OnPropertyChanged(nameof(HasAvailableSynonymFields));
+            OnPropertyChanged(nameof(HasSelectedSynonymFields));
+            OnPropertyChanged(nameof(SynonymFieldsButtonText));
+        }
+
         // --- PAYEES (Tier 2: Server-Side) ---
         [ObservableProperty] private string? _selectedPayeeFilter = "All";
         public ObservableCollection<string> PayeeFilterOptions { get; } = new() { "All", "With Mappings", "Unmapped" };
@@ -322,7 +381,6 @@ namespace IncomeExpenditureTracker.UI.MasterData
         // Tier-1 backing stores: plain List<T> avoids useless CollectionChanged overhead on un-bound lists.
         private List<Category> _categories = new();
         private List<SubCategoryHierarchyDto> _subCategories = new();
-        private List<TagHierarchyDto> _tags = new();
         private List<AccountDisplayDto> _accounts = new();
         private List<Entity> _entities = new();
         private List<UserSetting> _userSettings = new();
@@ -340,7 +398,6 @@ namespace IncomeExpenditureTracker.UI.MasterData
         public RangeObservableCollection<UserSetting> FilteredUserSettings { get; } = new();
 
         // Live record count badges for Tier-1 headers (Tier-2 uses PaginationState.PageInfo)
-        [ObservableProperty] private string _tagsCountText = "0 records";
         [ObservableProperty] private string _categoriesCountText = "0 records";
         [ObservableProperty] private string _subCategoriesCountText = "0 records";
         [ObservableProperty] private string _accountsCountText = "0 records";
@@ -570,7 +627,11 @@ namespace IncomeExpenditureTracker.UI.MasterData
                         });
 
                         _suppressFilterCallbacks = true;
-                        try { AvailableTagRuleTags.ReplaceAll(rebuilt); }
+                        try
+                        {
+                            AvailableTagRuleTags.ReplaceAll(rebuilt);
+                            NotifyTagRuleFilterStateChanged();
+                        }
                         finally { _suppressFilterCallbacks = false; }
                     }
 
@@ -656,6 +717,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                                 return f;
                             });
                             AvailableSynonymField.ReplaceAll(rebuiltFields);
+                            NotifySynonymFilterStateChanged();
                         }
                         finally
                         {
@@ -731,7 +793,6 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
             int previousOffset = state.Offset;
             state.Offset += state.PageSize;
-            await LoadTabCoreAsync(tab, refreshMetadata: false);
 
             bool succeeded = await LoadTabCoreAsync(tab, refreshMetadata: false);
 
@@ -757,6 +818,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
         private PaginationState? GetPaginationState(TaxonomyTab tab) => tab switch
         {
             TaxonomyTab.Payees => PayeesPagination,
+            TaxonomyTab.Tags => TagsPagination,
             TaxonomyTab.TagRules => TagRulesPagination,
             TaxonomyTab.Synonyms => SynonymsPagination,
             TaxonomyTab.ImportBatches => ImportBatchesPagination,
@@ -814,13 +876,21 @@ namespace IncomeExpenditureTracker.UI.MasterData
                         .OrderBy(c => c)
                         .Select(cat =>
                         {
-                            var f = new SelectableFilter(cat, () => { if (!_suppressFilterCallbacks) FilterSubCategories(); });
+                            var f = new SelectableFilter(cat, () =>
+                            {
+                                NotifySubCatgFilterStateChanged();
+                                if (!_suppressFilterCallbacks) FilterSubCategories();
+                            });
                             if (previouslyChecked.Contains(cat)) f.IsSelected = true;
                             return f;
                         });
 
                     _suppressFilterCallbacks = true;
-                    try { AvailableSubCatgCategory.ReplaceAll(distinctCats); }
+                    try
+                    {
+                        AvailableSubCatgCategory.ReplaceAll(distinctCats);
+                        NotifySubCatgFilterStateChanged();
+                    }
                     finally { _suppressFilterCallbacks = false; }
 
                     _subCategories = data;
@@ -907,6 +977,8 @@ namespace IncomeExpenditureTracker.UI.MasterData
                                 if (checkedSubs.Contains(sub)) f.IsSelected = true;
                                 return f;
                             }));
+
+                            NotifyTagFilterStateChanged();
                         }
                         finally
                         {
@@ -1049,6 +1121,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 TagRulesPagination.ResetToFirstPage();
                 return LoadTagRulesPageAsync(refreshMetadata: false);
             }, LogBackgroundError);
+            NotifyTagRuleFilterStateChanged();
         }
 
         private void OnSynonymFieldCheckboxToggled()
@@ -1059,6 +1132,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 SynonymsPagination.ResetToFirstPage();
                 return LoadSynonymsPageAsync(refreshMetadata: false);
             }, LogBackgroundError);
+            NotifySynonymFilterStateChanged();
         }
 
         [RelayCommand]
@@ -1070,6 +1144,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
             TagsPagination.ResetToFirstPage();
             _ = LoadTagsPageAsync(refreshMetadata: true);
+            NotifyTagFilterStateChanged();
         }
 
         [RelayCommand]
@@ -1081,6 +1156,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
             TagsPagination.ResetToFirstPage();
             _ = LoadTagsPageAsync(refreshMetadata: false);
+            NotifyTagFilterStateChanged();
         }
 
         [RelayCommand]
@@ -1089,6 +1165,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
             _suppressFilterCallbacks = true;
             try { foreach (var f in AvailableSubCatgCategory) f.IsSelected = false; }
             finally { _suppressFilterCallbacks = false; }
+            NotifySubCatgFilterStateChanged();
             FilterSubCategories();
         }
 
@@ -1101,6 +1178,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
             TagRulesPagination.ResetToFirstPage();
             _ = LoadTagRulesPageAsync(refreshMetadata: false);
+            NotifyTagRuleFilterStateChanged();
         }
 
         [RelayCommand]
@@ -1112,6 +1190,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
 
             SynonymsPagination.ResetToFirstPage();
             _ = LoadSynonymsPageAsync(refreshMetadata: false);
+            NotifySynonymFilterStateChanged();
         }
 
         [RelayCommand]
@@ -1254,6 +1333,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 TagsPagination.ResetToFirstPage();
                 return LoadTagsPageAsync(refreshMetadata: true);
             }, LogBackgroundError);
+            NotifyTagFilterStateChanged();
         }
 
         private void OnTagSubCategoryFilterToggled()
@@ -1264,41 +1344,7 @@ namespace IncomeExpenditureTracker.UI.MasterData
                 TagsPagination.ResetToFirstPage();
                 return LoadTagsPageAsync(refreshMetadata: false);
             }, LogBackgroundError);
-        }
-
-        private void FilterTags()
-        {
-            RunOnUIThread(() =>
-            {
-                IEnumerable<TagHierarchyDto> query = _tags;
-
-                if (!string.IsNullOrWhiteSpace(TagSearchText))
-                {
-                    var search = TagSearchText.Trim();
-                    query = query.Where(t =>
-                        (t.TagName != null && t.TagName.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
-                        (t.SubCategoryName != null && t.SubCategoryName.Contains(search, StringComparison.OrdinalIgnoreCase)) ||
-                        (t.CategoryName != null && t.CategoryName.Contains(search, StringComparison.OrdinalIgnoreCase)));
-                }
-
-                if (!string.IsNullOrEmpty(SelectedTagFilter) && SelectedTagFilter != "All")
-                {
-                    if (SelectedTagFilter == "Categorized") query = query.Where(t => t.CategoryId.HasValue);
-                    else if (SelectedTagFilter == "Uncategorized (Misc)") query = query.Where(t => !t.CategoryId.HasValue);
-                }
-
-                var selectedCats = AvailableTagCategories.Where(f => f.IsSelected).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (selectedCats.Count > 0)
-                    query = query.Where(t => t.CategoryName != null && selectedCats.Contains(t.CategoryName));
-
-                var selectedSubs = AvailableTagSubCategories.Where(f => f.IsSelected).Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (selectedSubs.Count > 0)
-                    query = query.Where(t => t.SubCategoryName != null && selectedSubs.Contains(t.SubCategoryName));
-
-                var results = query.ToList();
-                FilteredTags.ReplaceAll(results);
-                TagsCountText = FormatCount(results.Count, _tags.Count);
-            });
+            NotifyTagFilterStateChanged();
         }
 
         private static string FormatCount(int filtered, int total) =>
